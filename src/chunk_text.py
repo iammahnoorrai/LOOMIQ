@@ -1,5 +1,3 @@
-
-
 from pathlib import Path
 import json
 
@@ -22,15 +20,12 @@ def is_non_informative_text(text: str) -> bool:
     if not normalized_text:
         return True
 
-    # Page number only, such as "147".
     if normalized_text.isdigit():
         return True
 
-    # Punctuation-only content, such as ".....".
     if all(not character.isalnum() for character in normalized_text):
         return True
 
-    # Confirmed non-informative fragments from inspected pages.
     known_artifacts = {
         "105 Notes",
         "Notes 146",
@@ -40,14 +35,11 @@ def is_non_informative_text(text: str) -> bool:
         "15Rieter . Processing of Polyester Fibers",
     }
 
-    if normalized_text in known_artifacts:
-        return True
-
-    return False
+    return normalized_text in known_artifacts
 
 
 def split_text(text: str) -> list[str]:
-    """Split text into overlapping chunks without crossing page boundaries."""
+    """Split page text into overlapping chunks."""
 
     text = " ".join(text.split())
 
@@ -60,7 +52,6 @@ def split_text(text: str) -> list[str]:
     while start < len(text):
         end = min(start + CHUNK_SIZE, len(text))
 
-        # Prefer ending at a word boundary.
         if end < len(text):
             boundary = text.rfind(" ", start, end)
 
@@ -75,10 +66,7 @@ def split_text(text: str) -> list[str]:
         if end >= len(text):
             break
 
-        next_start = end - CHUNK_OVERLAP
-
-        # Ensure the next chunk always moves forward.
-        start = max(next_start, start + 1)
+        start = max(end - CHUNK_OVERLAP, start + 1)
 
     return chunks
 
@@ -87,13 +75,33 @@ def process_file(input_path: Path) -> list[dict]:
     """Convert extracted pages into searchable text chunks."""
 
     pages = json.loads(input_path.read_text(encoding="utf-8"))
+
+    if not isinstance(pages, list):
+        raise ValueError(
+            f"Expected a list of extracted pages in {input_path.name}"
+        )
+
     all_chunks = []
 
     for page in pages:
+        if not isinstance(page, dict):
+            continue
+
         page_text = page.get("text", "")
+
+        if not isinstance(page_text, str):
+            continue
 
         if is_non_informative_text(page_text):
             continue
+
+        required_fields = ("source_file", "source_path", "pdf_page")
+
+        if any(field not in page for field in required_fields):
+            raise ValueError(
+                f"Page record in {input_path.name} is missing "
+                "required source metadata."
+            )
 
         page_chunks = split_text(page_text)
 
@@ -128,12 +136,15 @@ def main() -> None:
         return
 
     total_chunks = 0
+    failed_files = 0
 
     for input_path in input_files:
         try:
             chunks = process_file(input_path)
 
+            # Define the destination for this input file.
             output_path = OUTPUT_DIR / f"{input_path.stem}_chunks.json"
+
             output_path.write_text(
                 json.dumps(chunks, ensure_ascii=False, indent=2),
                 encoding="utf-8",
@@ -148,10 +159,12 @@ def main() -> None:
             )
 
         except Exception as error:
+            failed_files += 1
             print(f"ERROR processing {input_path.name}: {error}")
 
     print(f"\nJSON files discovered: {len(input_files)}")
     print(f"Total chunks created: {total_chunks}")
+    print(f"Files with errors: {failed_files}")
 
 
 if __name__ == "__main__":
