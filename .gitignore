@@ -41,3 +41,5 @@ data/external/*
 *.db
 *.sqlite
 *.sqlite3
+# Local recovery backup
+data_backup_before_restore/
