@@ -16,10 +16,9 @@ TECHNICAL_PHRASES = {
     "tension too high or too low",
     ),
     "spindle_vibration": (
-        "spindle vibration",
-        "spindle vibrations",
-        "spindles and tubes",
-    ),
+    "spindle vibration",
+    "spindle vibrations",
+),
     "ring_alignment": (
         "ring centering",
         "ring centring",

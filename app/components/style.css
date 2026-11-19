@@ -1,148 +1,567 @@
 @import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap");
 
 :root {
-  --background: #0b1016;
-  --panel: #111923;
-  --border: #263342;
-  --text: #f1f5f9;
-  --muted: #94a3b8;
-  --accent: #56d6b0;
+    --page: #F4F1E9;
+    --surface: #FFFFFF;
+    --surface-soft: #FAF8F3;
+    --ink: #252A2E;
+    --muted: #73736D;
+    --subtle: #96938B;
+    --line: #E4DED3;
+    --accent: #B86B3D;
+    --accent-dark: #98512D;
+    --accent-soft: #F5E9DF;
+    --success: #477A62;
 }
 
 .stApp {
-  background: var(--background);
-  color: var(--text);
-  font-family: "DM Sans", sans-serif;
+    background: var(--page);
+    color: var(--ink);
+    font-family: "DM Sans", sans-serif;
 }
 
 [data-testid="stHeader"] {
-  background: transparent;
+    background: transparent;
 }
 
-[data-testid="stSidebar"],
-[data-testid="stSidebarCollapsedControl"],
 #MainMenu,
 footer {
-  display: none !important;
+    display: none !important;
 }
 
 .block-container {
-  max-width: 900px;
-  padding: 2rem 2rem 4rem;
+    max-width: 980px;
+    padding: 2.1rem 2.4rem 3.5rem;
 }
 
-h1,
-h2,
-h3 {
-  font-family: "Manrope", sans-serif !important;
-  color: var(--text) !important;
-  letter-spacing: -0.035em;
+h1, h2, h3, h4 {
+    color: var(--ink) !important;
+    font-family: "Manrope", sans-serif !important;
+    letter-spacing: -0.035em;
 }
 
 h1 {
-  font-size: clamp(2rem, 4vw, 2.8rem) !important;
-  font-weight: 800 !important;
+    font-size: clamp(2.15rem, 4vw, 3.15rem) !important;
+    font-weight: 800 !important;
+    line-height: 1.12 !important;
+    margin: 0.25rem 0 0.7rem !important;
 }
 
-.brand {
-  font-family: "Manrope", sans-serif;
-  font-size: 1.15rem;
-  font-weight: 800;
-  letter-spacing: -0.04em;
-  color: var(--text);
+h2 {
+    font-size: 1.65rem !important;
+    font-weight: 750 !important;
 }
 
-.accent {
-  color: var(--accent);
+h3 {
+    font-size: 1.15rem !important;
+    font-weight: 700 !important;
 }
 
-.brand-caption {
-  color: var(--muted);
-  font-size: 0.68rem;
-  letter-spacing: 0.15em;
-  margin-top: 0.2rem;
+p, li, label, .stMarkdown {
+    font-family: "DM Sans", sans-serif;
+}
+
+/* ---------- Main-area header ---------- */
+
+.workspace-eyebrow {
+    color: var(--muted);
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+}
+
+.status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    float: right;
+    background: #E3F1E8;
+    color: var(--success);
+    border-radius: 999px;
+    font-size: 0.64rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 0.28rem 0.7rem;
+    white-space: nowrap;
+}
+
+.status-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--success);
+    flex: 0 0 auto;
 }
 
 .eyebrow {
-  color: var(--accent);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  margin-bottom: 0.7rem;
+    color: var(--accent-dark);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    margin-bottom: 0.55rem;
+    text-transform: uppercase;
 }
 
-.subtitle {
-  color: var(--muted);
-  font-size: 0.96rem;
-  line-height: 1.7;
-  max-width: 680px;
+.page-intro,
+.report-intro {
+    color: var(--muted);
+    font-size: 0.98rem;
+    line-height: 1.7;
+    max-width: 760px;
+    margin: 0 0 1.6rem;
 }
 
-.panel {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 15px;
-  padding: 1.4rem;
-  margin: 1rem 0;
+/* ---------- Workflow stage row ---------- */
+
+.stage-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    margin: 0 0 1.6rem;
+    padding: 0.8rem 0.1rem;
+    overflow-x: auto;
 }
 
-.result-panel {
-  background: #101b20;
-  border: 1px solid #285447;
-  border-radius: 15px;
-  padding: 1.5rem;
-  margin-top: 1.5rem;
+.stage {
+    color: var(--subtle);
+    font-size: 0.64rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    white-space: nowrap;
+}
+
+.stage .stage-num {
+    margin-right: 0.35rem;
+}
+
+.stage.done {
+    color: var(--success);
+}
+
+/* ---------- Cards ---------- */
+
+[data-testid="stVerticalBlockBorderWrapper"] {
+    background: var(--surface);
+    border: 1px solid var(--line) !important;
+    border-radius: 16px !important;
+    box-shadow: 0 5px 18px rgba(48, 39, 28, 0.035);
+    padding: 1.25rem 1.3rem 1.1rem;
+}
+
+.section-heading {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.8rem;
+    margin-bottom: 1.2rem;
+}
+
+.section-index {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 31px;
+    height: 31px;
+    flex: 0 0 31px;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+    font-family: "Manrope", sans-serif;
+    font-size: 0.72rem;
+    font-weight: 800;
+}
+
+.section-title {
+    color: var(--ink);
+    font-family: "Manrope", sans-serif;
+    font-size: 1.05rem;
+    font-weight: 750;
+    line-height: 1.35;
+}
+
+.section-description {
+    color: var(--muted);
+    font-size: 0.79rem;
+    line-height: 1.5;
+    margin-top: 0.2rem;
+}
+
+.upload-placeholder {
+    min-height: 150px;
+    border: 1px dashed #D8C8B9;
+    border-radius: 12px;
+    background: var(--surface-soft);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 1rem;
+    margin-top: 0.6rem;
+}
+
+.upload-symbol {
+    color: var(--accent);
+    font-size: 2rem;
+    font-weight: 400;
+    line-height: 1;
+    margin-bottom: 0.75rem;
+}
+
+.upload-title {
+    color: var(--ink);
+    font-size: 0.88rem;
+    font-weight: 700;
+}
+
+.upload-description,
+.upload-note {
+    color: var(--subtle);
+    font-size: 0.72rem;
+    margin-top: 0.35rem;
+}
+
+.upload-note {
+    color: var(--success);
+    font-weight: 600;
 }
 
 [data-testid="stFileUploader"] {
-  background: #0d151e;
-  border: 1px dashed #405367;
-  border-radius: 12px;
-  padding: 1rem;
+    background: var(--surface-soft);
+    border: 1px dashed #D8C8B9;
+    border-radius: 12px;
+    padding: 0.65rem;
 }
 
 [data-testid="stFileUploader"] section {
-  background: transparent;
+    background: transparent;
 }
 
-[data-testid="stTextArea"] textarea {
-  background: #0d151e;
-  color: var(--text);
-  border: 1px solid #334252;
-  border-radius: 9px;
+[data-testid="stFileUploader"] button {
+    border: 1px solid #D9C7B8;
+    border-radius: 8px;
+    color: var(--accent-dark);
+    background: #FFFFFF;
+    font-weight: 650;
+}
+
+[data-testid="stFileUploader"] small {
+    color: var(--muted);
+}
+
+[data-testid="stTextArea"] textarea,
+[data-testid="stTextInput"] input {
+    background: var(--surface-soft);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    color: var(--ink);
+    font-family: "DM Sans", sans-serif;
+    font-size: 0.88rem;
+    line-height: 1.6;
+}
+
+[data-testid="stTextArea"] textarea:focus,
+[data-testid="stTextInput"] input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+}
+
+.input-guidance {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    border-left: 2px solid #D9B69F;
+    margin-top: 0.65rem;
+    padding-left: 0.7rem;
+}
+
+.input-guidance strong {
+    color: var(--ink);
+    font-size: 0.73rem;
+}
+
+.input-guidance span {
+    color: var(--muted);
+    font-size: 0.72rem;
+    line-height: 1.5;
+}
+
+.workspace-actions {
+    height: 0.4rem;
+}
+
+/* ---------- Buttons (main area) ---------- */
+
+div.stButton > button {
+    min-height: 2.85rem;
+    border-radius: 9px;
+    font-size: 0.83rem;
+    font-weight: 700;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+div.stButton > button[kind="secondary"] {
+    border: 1px solid var(--line);
+    background: #FFFFFF;
+    color: var(--ink);
+}
+
+div.stButton > button[kind="secondary"]:hover {
+    border-color: var(--accent);
+    color: var(--accent-dark);
+}
+
+div.stButton > button[kind="primary"],
+div.stFormSubmitButton > button[kind="primaryFormSubmit"] {
+    background: var(--accent);
+    border: 1px solid var(--accent);
+    color: #FFFFFF;
+}
+
+div.stButton > button[kind="primary"]:hover,
+div.stFormSubmitButton > button[kind="primaryFormSubmit"]:hover {
+    background: var(--accent-dark);
+    border-color: var(--accent-dark);
+    color: #FFFFFF;
+}
+
+.action-disclaimer {
+    color: var(--muted);
+    font-size: 0.74rem;
+    line-height: 1.5;
+    padding-left: 0.3rem;
+}
+
+.report-separator {
+    border-top: 1px solid var(--line);
+    margin: 2.5rem 0 2rem;
+}
+
+.result-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: var(--success);
+    font-size: 0.78rem;
+    font-weight: 700;
+}
+
+.image-analysis-note {
+    color: var(--muted);
+    font-size: 0.72rem;
+    line-height: 1.5;
+    margin-top: 0.55rem;
 }
 
 [data-testid="stImage"] img {
-  border-radius: 10px;
+    border-radius: 10px;
 }
 
-div.stButton > button {
-  min-height: 2.9rem;
-  border-radius: 9px;
-  font-weight: 700;
-  border: 1px solid #334252;
+[data-testid="stExpander"] {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    margin-bottom: 0.55rem;
 }
 
-div.stButton > button[kind="primary"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #07130f;
+[data-testid="stExpander"] summary {
+    color: var(--ink);
+    font-size: 0.82rem;
+    font-weight: 650;
 }
 
-div.stButton > button[kind="primary"]:hover {
-  background: #79e7c6;
-  border-color: #79e7c6;
-  color: #07130f;
+.stAlert {
+    border-radius: 10px;
 }
 
 hr {
-  border-color: var(--border);
-  margin: 1.2rem 0;
+    border-color: var(--line);
 }
 
-@media (max-width: 650px) {
-  .block-container {
-    padding: 1.2rem 1rem 3rem;
-  }
+/* ---------- Diagnostic history ---------- */
+
+.hist-title {
+    color: var(--ink);
+    font-family: "Manrope", sans-serif;
+    font-size: 0.95rem;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+.hist-meta {
+    color: var(--muted);
+    font-size: 0.74rem;
+    margin-top: 0.25rem;
+}
+
+.status-badge {
+    display: inline-block;
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+    border-radius: 999px;
+    font-size: 0.64rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    margin-left: 0.4rem;
+    padding: 0.14rem 0.55rem;
+}
+
+.status-badge.ok {
+    background: #E3F1E8;
+    color: var(--success);
+}
+
+/* ---------- Footer ---------- */
+
+.loomiq-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    border-top: 1px solid var(--line);
+    color: var(--subtle);
+    font-size: 0.68rem;
+    margin-top: 3rem;
+    padding-top: 1rem;
+}
+
+.loomiq-footer span:first-child {
+    color: var(--muted);
+    font-family: "Manrope", sans-serif;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+}
+
+/* ---------- Sidebar ---------- */
+
+[data-testid="stSidebar"] {
+    background: #252A2E;
+    border-right: none;
+}
+
+[data-testid="stSidebar"] > div:first-child {
+    padding: 0.4rem 0.4rem 1rem;
+}
+
+[data-testid="stSidebarCollapseButton"] button,
+[data-testid="stSidebarCollapsedControl"] button {
+    color: #C9C6BE;
+}
+
+.sb-brand {
+    color: #FFFFFF;
+    font-family: "Manrope", sans-serif;
+    font-size: 1.35rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    margin-top: 0.3rem;
+}
+
+.sb-tagline {
+    color: #9A9890;
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    margin: 0.2rem 0 1.4rem;
+}
+
+.sb-label {
+    color: #9A9890;
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    margin: 1.4rem 0 0.4rem;
+    text-transform: uppercase;
+}
+
+.sb-item {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    color: #E8E5DD;
+    font-size: 0.86rem;
+    font-weight: 500;
+    padding: 0.5rem 0.4rem;
+    border-radius: 8px;
+}
+
+.sb-item .sb-icon {
+    width: 1.1rem;
+    text-align: center;
+    color: #B8B5AC;
+}
+
+.sb-empty {
+    color: #8D8B83;
+    font-size: 0.78rem;
+    padding: 0.2rem 0.4rem;
+}
+
+.sb-divider {
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    margin: 1.2rem 0 0.9rem;
+}
+
+/* New diagnosis (primary) */
+[data-testid="stSidebar"] div.stButton > button[kind="primary"] {
+    background: #C8733F;
+    border: 1px solid #C8733F;
+    color: #FFFFFF;
+    justify-content: flex-start;
+    padding-left: 1rem;
+    min-height: 2.8rem;
+    border-radius: 9px;
+}
+
+[data-testid="stSidebar"] div.stButton > button[kind="primary"]:hover {
+    background: #B86B3D;
+    border-color: #B86B3D;
+    color: #FFFFFF;
+}
+
+/* Navigation items and recent investigations (secondary) */
+[data-testid="stSidebar"] div.stButton > button[kind="secondary"] {
+    background: transparent;
+    border: none;
+    color: #E8E5DD;
+    font-size: 0.86rem;
+    font-weight: 500;
+    justify-content: flex-start;
+    min-height: 2.35rem;
+    padding: 0.4rem 0.6rem;
+    border-radius: 8px;
+}
+
+[data-testid="stSidebar"] div.stButton > button[kind="secondary"]:hover {
+    background: #98512D;
+    color: #FFFFFF;
+}
+
+[data-testid="stSidebar"] div.stButton > button p {
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+[data-testid="stSidebar"] [class*="st-key-recent_"] div.stButton > button[kind="secondary"] {
+    color: #C9C6BE;
+    font-size: 0.82rem;
+}
+
+@media (max-width: 760px) {
+    .block-container {
+        padding: 1.3rem 1rem 2.5rem;
+    }
+
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        padding: 1rem;
+    }
+
+    .loomiq-footer {
+        flex-direction: column;
+        gap: 0.35rem;
+    }
 }

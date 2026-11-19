@@ -116,7 +116,7 @@ def retrieve_chunks(query, top_k=5, rerank=False, candidate_k=None):
         results.append({
             "chunk_id": record["chunk_id"],
             "source_file": record.get("source_file", "Unknown"),
-            "pdf_page": record.get("pdf_page"),
+            "pdf_page": record.get("pdf_page", "Unknown"),
             "chunk_number": record.get("chunk_number"),
             "similarity": float(scores[index]),
             "text": record["text"],

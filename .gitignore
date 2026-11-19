@@ -43,3 +43,9 @@ data/external/*
 *.sqlite3
 # Local recovery backup
 data_backup_before_restore/
+# User-generated diagnostic history
+data/history/*
+!data/history/.gitkeep
+
+# Local experiment outputs
+experiments/
