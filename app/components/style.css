@@ -14,6 +14,37 @@
     --success: #477A62;
 }
 
+.sb-brand-container {
+    margin-bottom: 24px;
+}
+
+.sb-brand-row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+}
+
+.sb-logo {
+    width: 48px;
+    height: 48px;
+    object-fit: contain;
+    border-radius: 8px;
+}
+
+.sb-brand {
+    font-size: 25px;
+    font-weight: 750;
+    letter-spacing: 1.5px;
+    line-height: 1;
+}
+
+.sb-tagline {
+    margin-top: 7px;
+    margin-left: 59px;
+    font-size: 9px;
+    font-weight: 650;
+    letter-spacing: 1.5px;
+}
 .stApp {
     background: var(--page);
     color: var(--ink);

@@ -1,15 +1,18 @@
 import sys
 import os
+import re
 import base64
 import html
 import json
 import uuid
 from datetime import datetime
 from pathlib import Path
+from io import BytesIO
 
 import streamlit as st
 from dotenv import load_dotenv
 from openai import OpenAI
+from PIL import Image
 
 
 # -------------------------------------------------------------------
@@ -24,6 +27,8 @@ if str(PROJECT_ROOT) not in sys.path:
 load_dotenv(PROJECT_ROOT / ".env")
 
 from src.retrieve_chunks import retrieve_chunks
+from src.evidence_validation import validate_retrieved_evidence
+from src.query_normalization import normalize_query
 from src.diagnostic_agent import generate_next_question
 
 # Completed inspections are saved here so they survive page refreshes.
@@ -36,9 +41,8 @@ HISTORY_DIR = PROJECT_ROOT / "data" / "history"
 
 AZURE_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT")
 AZURE_API_KEY = os.getenv("AZURE_OPENAI_API_KEY")
-AZURE_MODEL: str = os.getenv(
-    "AZURE_OPENAI_MODEL_NAME", ""
-).strip()
+AZURE_MODEL = os.getenv("AZURE_OPENAI_MODEL_NAME", "").strip()
+
 if not AZURE_ENDPOINT:
     raise ValueError("AZURE_OPENAI_ENDPOINT is missing from .env")
 
@@ -102,16 +106,7 @@ def parse_json_response(response, description):
 # Stage 1: Image analysis
 # -------------------------------------------------------------------
 
-def analyze_machine_image(image_bytes, image_type):
-
-    encoded_image = base64.b64encode(image_bytes).decode("utf-8")
-
-    response = azure_client.chat.completions.create(
-        model=AZURE_MODEL,
-        messages=[
-            {
-                "role": "system",
-                "content": """
+IMAGE_ANALYSIS_PROMPT = """
 You are a visual inspection assistant specialising in ring-spinning machinery.
 
 Determine whether the uploaded photograph is suitable for
@@ -152,7 +147,86 @@ Return valid JSON only:
 Confidence must be between 0 and 1.
 All list fields must contain strings.
 """
-            },
+
+# -------------------------------------------------------------------
+# Image input validation
+# -------------------------------------------------------------------
+
+MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_IMAGE_WIDTH = 12_000
+MAX_IMAGE_HEIGHT = 12_000
+MAX_IMAGE_PIXELS = 20_000_000
+
+SUPPORTED_IMAGE_FORMATS = {
+    "JPEG": "image/jpeg",
+    "PNG": "image/png",
+    "WEBP": "image/webp",
+}
+
+
+def validate_image_upload(image_bytes):
+    """
+    Validate uploaded image bytes and return the actual MIME type.
+
+    The image format is determined from its contents rather than
+    trusting the filename or browser-provided MIME type.
+    """
+
+    if not isinstance(image_bytes, bytes) or not image_bytes:
+        raise ValueError("The uploaded image is empty or invalid.")
+
+    if len(image_bytes) > MAX_IMAGE_SIZE_BYTES:
+        raise ValueError("The image must not exceed 10 MB.")
+
+    try:
+        with Image.open(BytesIO(image_bytes)) as image:
+
+            actual_format = image.format
+
+            if actual_format not in SUPPORTED_IMAGE_FORMATS:
+                raise ValueError(
+                    "Unsupported image format. "
+                    "Upload a JPEG, PNG or WEBP image."
+                )
+
+            width, height = image.size
+
+            if width <= 0 or height <= 0:
+                raise ValueError("The image dimensions are invalid.")
+
+            if width > MAX_IMAGE_WIDTH or height > MAX_IMAGE_HEIGHT:
+                raise ValueError(
+                    "Image dimensions must not exceed "
+                    "12,000 Ã— 12,000 pixels."
+                )
+
+            if width * height > MAX_IMAGE_PIXELS:
+                raise ValueError(
+                    "The image contains too many pixels. "
+                    "Maximum allowed: 20 million pixels."
+                )
+
+            image.verify()
+
+    except ValueError:
+        raise
+
+    except Exception as exc:
+        raise ValueError(
+            "The uploaded file is not a valid or readable image."
+        ) from exc
+
+    return SUPPORTED_IMAGE_FORMATS[actual_format]
+
+
+def analyze_machine_image(image_bytes, image_type):
+
+    encoded_image = base64.b64encode(image_bytes).decode("utf-8")
+
+    response = azure_client.chat.completions.create(
+        model=AZURE_MODEL,
+        messages=[
+            {"role": "system", "content": IMAGE_ANALYSIS_PROMPT},
             {
                 "role": "user",
                 "content": [
@@ -199,12 +273,7 @@ All list fields must contain strings.
             f"Image analysis is missing fields: {sorted(missing_fields)}"
         )
 
-    allowed_statuses = {
-        "relevant",
-        "unrelated",
-        "unclear",
-        "insufficient",
-    }
+    allowed_statuses = {"relevant", "unrelated", "unclear", "insufficient"}
 
     if result["image_status"] not in allowed_statuses:
         raise ValueError("Azure returned an invalid image classification.")
@@ -223,14 +292,12 @@ All list fields must contain strings.
     for field in ["image_description", "reason"]:
         require_string(result[field], field)
 
-    list_fields = [
+    for field in [
         "detected_components",
         "visible_conditions",
         "possible_visual_abnormalities",
         "limitations",
-    ]
-
-    for field in list_fields:
+    ]:
         result[field] = require_string_list(result[field], field)
 
     result["confidence"] = float(confidence)
@@ -239,7 +306,7 @@ All list fields must contain strings.
 
 
 # -------------------------------------------------------------------
-# Stage 2: Adaptive diagnostic questioning
+# Stage 2: Adaptive diagnostic questioning (query building)
 # -------------------------------------------------------------------
 
 def build_retrieval_query(result):
@@ -293,6 +360,11 @@ def retrieve_diagnostic_evidence(result):
                 "A retrieved passage is missing its chunk ID or text."
             )
 
+        item["chunk_id"] = require_string(
+             item["chunk_id"],
+             "Retrieved evidence chunk ID",
+         )
+
         require_string(item["text"], "Retrieved evidence text")
 
     return evidence
@@ -302,71 +374,7 @@ def retrieve_diagnostic_evidence(result):
 # Stage 4 and 5: Diagnostic reasoning and report generation
 # -------------------------------------------------------------------
 
-def generate_diagnostic_report(result, evidence):
-
-    # Without technical evidence, do not invent possible causes.
-    if not evidence:
-
-        return {
-            "inspection_summary": (
-                "The reported symptoms and visual observations were "
-                "recorded, but no relevant technical passages were retrieved."
-            ),
-            "overall_assessment": (
-                "Insufficient technical evidence is available to support "
-                "a reliable fault assessment."
-            ),
-            "possible_causes": [],
-            "information_gaps": [
-                "Relevant technical documentation was not retrieved.",
-                "Further machine observations or measurements may be required.",
-            ],
-            "recommended_next_steps": [
-                "Review the reported symptoms and visual observations.",
-                "Consult the appropriate machine technical documentation.",
-                "Obtain additional measurements before identifying a fault.",
-            ],
-            "limitations": [
-                "No relevant technical passages were available.",
-                "Visual observations do not independently establish a mechanical fault.",
-            ],
-        }
-
-    evidence_context = []
-
-    for item in evidence:
-
-        evidence_context.append({
-            "chunk_id": str(item["chunk_id"]),
-            "source_file": item.get("source_file", "Unknown"),
-            "pdf_page": item.get("pdf_page"),
-            "text": item["text"],
-        })
-
-    conversation = result["conversation_history"]
-    visual = result["visual_analysis"]
-
-    context = {
-        "reported_symptoms": result["symptoms"],
-        "visual_observations": {
-            "image_description": visual["image_description"],
-            "detected_components": visual["detected_components"],
-            "visible_conditions": visual["visible_conditions"],
-            "possible_visual_abnormalities": (
-                visual["possible_visual_abnormalities"]
-            ),
-            "limitations": visual["limitations"],
-        },
-        "technician_responses": conversation,
-        "retrieved_technical_evidence": evidence_context,
-    }
-
-    response = azure_client.chat.completions.create(
-        model=AZURE_MODEL,
-        messages=[
-            {
-                "role": "system",
-                "content": """
+REPORT_PROMPT = """
 You are Loomiq's evidence-based diagnostic reasoning and
 technical report agent specialising in ring-spinning machinery.
 
@@ -454,11 +462,169 @@ All list fields must be lists.
 Evidence references must use exact supplied chunk IDs.
 Do not create a cause merely to fill the list.
 """
-            },
-            {
-                "role": "user",
-                "content": json.dumps(context),
-            },
+
+ALLOWED_ASSESSMENTS = {
+    "supported",
+    "possible",
+    "weakly_supported",
+    "insufficient_evidence",
+}
+
+REQUIRED_CAUSE_FIELDS = {
+    "cause",
+    "assessment",
+    "reasoning",
+    "supporting_evidence",
+    "contradictory_evidence",
+    "missing_information",
+    "recommended_inspection",
+}
+
+
+def build_no_evidence_report():
+    """Report used when retrieval returns nothing: no invented causes."""
+
+    return {
+        "inspection_summary": (
+            "The reported symptoms and visual observations were "
+            "recorded, but no relevant technical passages were retrieved."
+        ),
+        "overall_assessment": (
+            "Insufficient technical evidence is available to support "
+            "a reliable fault assessment."
+        ),
+        "possible_causes": [],
+        "information_gaps": [
+            "Relevant technical documentation was not retrieved.",
+            "Further machine observations or measurements may be required.",
+        ],
+        "recommended_next_steps": [
+            "Review the reported symptoms and visual observations.",
+            "Consult the appropriate machine technical documentation.",
+            "Obtain additional measurements before identifying a fault.",
+        ],
+        "limitations": [
+            "No relevant technical passages were available.",
+            "Visual observations do not independently establish "
+            "a mechanical fault.",
+        ],
+    }
+
+
+def validate_evidence_references(cause, field, available_chunk_ids):
+    """Ensure an evidence list only contains retrieved chunk IDs."""
+
+    references = cause[field]
+
+    if not isinstance(references, list):
+        raise ValueError(f"{field} must be a list.")
+
+    if not all(
+        isinstance(reference, (str, int)) and not isinstance(reference, bool)
+        for reference in references
+    ):
+        raise ValueError(f"{field} contains an invalid reference.")
+
+    references = [str(reference) for reference in references]
+
+    unknown_references = set(references) - available_chunk_ids
+
+    if unknown_references:
+        raise ValueError(
+            "The report referenced evidence that was not retrieved: "
+            f"{sorted(unknown_references)}"
+        )
+
+    return references
+
+
+def validate_possible_cause(cause, available_chunk_ids):
+
+    if not isinstance(cause, dict):
+        raise ValueError("Invalid possible-cause record.")
+
+    if REQUIRED_CAUSE_FIELDS - cause.keys():
+        raise ValueError("A possible cause is missing required fields.")
+
+    cause["cause"] = require_string(cause["cause"], "Possible cause")
+
+    cause["assessment"] = require_string(
+        cause["assessment"],
+        "Cause assessment",
+    )
+
+    if cause["assessment"] not in ALLOWED_ASSESSMENTS:
+        raise ValueError("Invalid possible-cause assessment.")
+
+    cause["reasoning"] = require_string(
+        cause["reasoning"],
+        "Cause reasoning",
+    )
+
+    cause["recommended_inspection"] = require_string(
+        cause["recommended_inspection"],
+        "Recommended inspection",
+    )
+
+    for field in ["supporting_evidence", "contradictory_evidence"]:
+        cause[field] = validate_evidence_references(
+            cause,
+            field,
+            available_chunk_ids,
+        )
+
+    cause["missing_information"] = require_string_list(
+        cause["missing_information"],
+        "Cause missing information",
+    )
+
+    if cause["assessment"] == "supported" and not cause["supporting_evidence"]:
+        raise ValueError(
+            "A supported cause must include at least one "
+            "supporting evidence reference."
+        )
+
+    return cause
+
+
+def generate_diagnostic_report(result, evidence):
+
+    # Without technical evidence, do not invent possible causes.
+    if not evidence:
+        return build_no_evidence_report()
+
+    evidence_context = [
+        {
+            "chunk_id": str(item["chunk_id"]),
+            "source_file": item.get("source_file", "Unknown"),
+            "pdf_page": item.get("pdf_page"),
+            "text": item["text"],
+        }
+        for item in evidence
+    ]
+
+    visual = result["visual_analysis"]
+
+    context = {
+        "reported_symptoms": result["symptoms"],
+        "visual_observations": {
+            "image_description": visual["image_description"],
+            "detected_components": visual["detected_components"],
+            "visible_conditions": visual["visible_conditions"],
+            "possible_visual_abnormalities": (
+                visual["possible_visual_abnormalities"]
+            ),
+            "limitations": visual["limitations"],
+        },
+        "technician_responses": result["conversation_history"],
+        "retrieved_technical_evidence": evidence_context,
+    }
+
+    response = azure_client.chat.completions.create(
+        model=AZURE_MODEL,
+        messages=[
+            {"role": "system", "content": REPORT_PROMPT},
+            {"role": "user", "content": json.dumps(context)},
         ],
         response_format={"type": "json_object"},
         max_completion_tokens=1800,
@@ -510,102 +676,12 @@ Do not create a cause merely to fill the list.
     if not isinstance(report["possible_causes"], list):
         raise ValueError("Possible causes must be a list.")
 
-    allowed_assessments = {
-        "supported",
-        "possible",
-        "weakly_supported",
-        "insufficient_evidence",
-    }
+    available_chunk_ids = {str(item["chunk_id"]) for item in evidence}
 
-    available_chunk_ids = {
-        str(item["chunk_id"])
-        for item in evidence
-
-    }
-    if not available_chunk_ids:
-     raise ValueError(
-        "No valid evidence chunk IDs were available for report validation."
-    )
-
-    validated_causes = []
-
-    for cause in report["possible_causes"]:
-
-        if not isinstance(cause, dict):
-            raise ValueError("Invalid possible-cause record.")
-
-        required_cause_fields = {
-            "cause",
-            "assessment",
-            "reasoning",
-            "supporting_evidence",
-            "contradictory_evidence",
-            "missing_information",
-            "recommended_inspection",
-        }
-
-        if required_cause_fields - cause.keys():
-            raise ValueError("A possible cause is missing required fields.")
-
-        cause["cause"] = require_string(cause["cause"], "Possible cause")
-
-        cause["assessment"] = require_string(
-            cause["assessment"],
-            "Cause assessment",
-        )
-
-        if cause["assessment"] not in allowed_assessments:
-            raise ValueError("Invalid possible-cause assessment.")
-
-        cause["reasoning"] = require_string(
-            cause["reasoning"],
-            "Cause reasoning",
-        )
-
-        cause["recommended_inspection"] = require_string(
-            cause["recommended_inspection"],
-            "Recommended inspection",
-        )
-
-        for field in [
-            "supporting_evidence",
-            "contradictory_evidence",
-        ]:
-
-            references = cause[field]
-
-            if not isinstance(references, list):
-                raise ValueError(f"{field} must be a list.")
-
-            if not all(
-                isinstance(reference, (str, int))
-                and not isinstance(reference, bool)
-                for reference in references
-            ):
-                raise ValueError(f"{field} contains an invalid reference.")
-
-            references = [str(reference) for reference in references]
-
-            unknown_references = (
-                set(references) - available_chunk_ids
-            )
-
-            if unknown_references:
-                raise ValueError(
-                    "The report referenced evidence that was not retrieved: "
-                    f"{sorted(unknown_references)}"
-                )
-
-            cause[field] = references
-
-        cause["missing_information"] = require_string_list(
-            cause["missing_information"],
-            "Cause missing information",
-        )
-
-        validated_causes.append(cause)
-
-    report["possible_causes"] = validated_causes
+    report["possible_causes"] = [
+        validate_possible_cause(cause, available_chunk_ids)
+        for cause in report["possible_causes"]
+    ]
 
     return report
 
@@ -629,7 +705,6 @@ def complete_diagnostic_analysis(result):
 
     return result
 
-
 # -------------------------------------------------------------------
 # Diagnostic history storage (one JSON file + one image per inspection)
 # -------------------------------------------------------------------
@@ -638,12 +713,17 @@ PERSISTED_STAGES = {"report", "verified", "escalate"}
 
 
 def save_history_record(result):
-    """Write the inspection to disk. Safe to call repeatedly."""
+    """Save an inspection using temporary files and atomic replacement."""
+
+    temporary_paths = []
 
     try:
         HISTORY_DIR.mkdir(parents=True, exist_ok=True)
 
         record_id = result["id"]
+
+        if not is_valid_record_id(record_id):
+            raise ValueError("Invalid inspection record ID.")
 
         data = {
             key: value
@@ -651,33 +731,136 @@ def save_history_record(result):
             if key not in {"image", "saved_stage"}
         }
 
-        (HISTORY_DIR / f"{record_id}.json").write_text(
+        # Write the JSON record to a temporary file.
+        temporary_json_path = (
+            HISTORY_DIR / f".{record_id}.{uuid.uuid4().hex}.json.tmp"
+        )
+        temporary_paths.append(temporary_json_path)
+
+        temporary_json_path.write_text(
             json.dumps(data, indent=2, default=str),
             encoding="utf-8",
         )
 
+        # Prepare the image before replacing existing files.
         if result.get("image"):
-            (HISTORY_DIR / f"{record_id}.img").write_bytes(result["image"])
+            temporary_image_path = (
+                HISTORY_DIR / f".{record_id}.{uuid.uuid4().hex}.img.tmp"
+            )
+            temporary_paths.append(temporary_image_path)
+
+            temporary_image_path.write_bytes(result["image"])
+
+            os.replace(
+                temporary_image_path,
+                HISTORY_DIR / f"{record_id}.img",
+            )
+
+        # Replace JSON last.
+        os.replace(
+            temporary_json_path,
+            HISTORY_DIR / f"{record_id}.json",
+        )
 
         result["saved_stage"] = result["stage"]
 
-    except OSError as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         st.warning(f"Could not save this inspection to history: {exc}")
+
+    finally:
+        # Clean up temporary files after success or failure.
+        for temporary_path in temporary_paths:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def persist_if_needed(result):
+    """Save the inspection when it reaches a persisted workflow stage."""
+
+    if not isinstance(result, dict):
+        return
+
+    stage = result.get("stage")
 
     if (
-        result
-        and result.get("id")
-        and result["stage"] in PERSISTED_STAGES
-        and result.get("saved_stage") != result["stage"]
+        result.get("id")
+        and isinstance(stage, str)
+        and stage in PERSISTED_STAGES
+        and result.get("saved_stage") != stage
     ):
         save_history_record(result)
 
 
+def is_valid_record_id(record_id):
+    """Check that a history ID matches the application's ID format."""
+
+    return (
+        isinstance(record_id, str)
+        and re.fullmatch(
+            r"\d{8}-\d{6}-[0-9a-f]{6}",
+            record_id,
+        ) is not None
+    )
+
+
+def is_valid_history_record(record, expected_id=None):
+    """Validate the essential structure of a saved diagnostic record."""
+
+    if not isinstance(record, dict):
+        return False
+
+    record_id = record.get("id")
+
+    if not is_valid_record_id(record_id):
+        return False
+
+    if expected_id is not None and record_id != expected_id:
+        return False
+
+    required_strings = (
+        "created_at",
+        "filename",
+        "image_type",
+        "symptoms",
+        "image_status",
+    )
+
+    for field in required_strings:
+        if not isinstance(record.get(field), str):
+            return False
+
+    if not isinstance(record.get("visual_analysis"), dict):
+        return False
+
+    if not isinstance(record.get("diagnostic_decision"), dict):
+        return False
+
+    if not isinstance(record.get("conversation_history"), list):
+        return False
+
+    if not isinstance(record.get("evidence"), list):
+        return False
+
+    stage = record.get("stage")
+
+    if not isinstance(stage, str) or stage not in PERSISTED_STAGES:
+        return False
+
+    if stage in {"report", "verified"}:
+        if not isinstance(record.get("report"), dict):
+            return False
+
+    if stage == "verified":
+        if not isinstance(record.get("verification"), dict):
+            return False
+
+    return True
+
+
 def load_history():
-    """Return saved inspections, newest first (without image bytes)."""
+    """Return valid saved inspections, newest first (without image bytes)."""
 
     records = []
 
@@ -685,39 +868,54 @@ def load_history():
         return records
 
     for path in HISTORY_DIR.glob("*.json"):
-
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             continue
 
-        if isinstance(record, dict) and record.get("id"):
-            records.append(record)
+        if not is_valid_history_record(record, expected_id=path.stem):
+            continue
 
-    records.sort(key=lambda item: item.get("created_at", ""), reverse=True)
+        records.append(record)
+
+    records.sort(
+        key=lambda item: item.get("created_at", ""),
+        reverse=True,
+    )
 
     return records
 
 
 def load_record(record_id):
+    """Load one validated history record and its optional image."""
+
+    if not is_valid_record_id(record_id):
+        return None
 
     path = HISTORY_DIR / f"{record_id}.json"
 
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+    if not is_valid_history_record(record, expected_id=record_id):
         return None
 
     image_path = HISTORY_DIR / f"{record_id}.img"
 
-    record["image"] = (
-        image_path.read_bytes() if image_path.is_file() else None
-    )
+    try:
+        record["image"] = (
+            image_path.read_bytes() if image_path.is_file() else None
+        )
+    except OSError:
+        record["image"] = None
 
     return record
 
 
 def record_status_label(record):
+    """Return the human-readable history status and verification state."""
 
     stage = record.get("stage")
 
@@ -732,22 +930,30 @@ def record_status_label(record):
         return "Escalated for human review", False
 
     return "Incomplete", False
-
-
 def shorten(text, limit):
+    """Shorten text to the specified character limit."""
 
     text = " ".join(str(text).split())
 
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "â€¦"
 
+# -------------------------------------------------------------------
+# Streamlit configuration and application branding
+# -------------------------------------------------------------------
 
-# -------------------------------------------------------------------
-# Streamlit configuration
-# -------------------------------------------------------------------
+APP_LOGO_PATH = PROJECT_ROOT / "assets" / "logo.jfif"
+
+if not APP_LOGO_PATH.is_file():
+    raise FileNotFoundError(
+        f"LOOMIQ logo not found: {APP_LOGO_PATH}"
+    )
+
+APP_ICON = Image.open(APP_LOGO_PATH).convert("RGB")
+LOGO_B64 = base64.b64encode(APP_LOGO_PATH.read_bytes()).decode("utf-8")
 
 st.set_page_config(
-    page_title="Loomiq | Equipment Diagnostics",
-    page_icon="ðŸ§µ",
+    page_title="LOOMIQ | Equipment Diagnostics",
+    page_icon=APP_ICON,
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -765,6 +971,7 @@ DEFAULT_STATE = {
     "selected_record": None,
     "knowledge_query": "",
     "knowledge_results": None,
+    "knowledge_validation": None,
 }
 
 for key, default_value in DEFAULT_STATE.items():
@@ -825,9 +1032,9 @@ def start_new_diagnosis():
 # -------------------------------------------------------------------
 
 NAV_ITEMS = [
-    ("current", "â–£", "Current diagnosis"),
-    ("history", "â—·", "Diagnostic history"),
-    ("knowledge", "â–¤", "Technical knowledge"),
+    ("current", "", "Current diagnosis"),
+    ("history", "", "Diagnostic history"),
+    ("knowledge", "", "Technical knowledge"),
 ]
 
 history_records = load_history()
@@ -850,15 +1057,23 @@ st.markdown(
 with st.sidebar:
 
     st.markdown(
-        """
-        <div class="sb-brand">LOOMIQ</div>
-        <div class="sb-tagline">INDUSTRIAL INTELLIGENCE</div>
+        f"""
+        <div class="sb-brand-container">
+            <div class="sb-brand-row">
+                <img
+                    src="data:image/jpeg;base64,{LOGO_B64}"
+                    class="sb-logo"
+                />
+                <div class="sb-brand">LOOMIQ</div>
+            </div>
+            <div class="sb-tagline">INDUSTRIAL INTELLIGENCE</div>
+        </div>
         """,
         unsafe_allow_html=True,
     )
 
     st.button(
-        "ï¼‹  New diagnosis",
+        "New diagnosis",
         type="primary",
         use_container_width=True,
         on_click=start_new_diagnosis,
@@ -873,7 +1088,7 @@ with st.sidebar:
     for page_key, glyph, label in NAV_ITEMS:
 
         st.button(
-            f"{glyph}   {label}",
+            f"{glyph}   {label}".strip(),
             key=f"nav_{page_key}",
             use_container_width=True,
             on_click=go_to,
@@ -905,17 +1120,6 @@ with st.sidebar:
             '<div class="sb-empty">No investigations yet</div>',
             unsafe_allow_html=True,
         )
-
-    st.markdown(
-        """
-        <div class="sb-divider"></div>
-        <div class="sb-item">
-            <span class="sb-icon">â˜º</span>Technician profile
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
 # -------------------------------------------------------------------
 # Shared page components
 # -------------------------------------------------------------------
@@ -935,8 +1139,7 @@ def render_page_header(eyebrow, title, intro):
 
     with header_right:
         st.markdown(
-            '<div class="status-pill"><span class="status-dot"></span>'
-            'Knowledge base connected</div>',
+            '<div class="status-pill"></div>',
             unsafe_allow_html=True,
         )
 
@@ -948,15 +1151,70 @@ def render_page_header(eyebrow, title, intro):
     )
 
 
+def render_separator():
+
+    st.markdown(
+        '<div class="report-separator"></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_eyebrow(text):
+
+    st.markdown(
+        f'<div class="eyebrow">{text}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_section_heading(index, title, description):
+
+    st.markdown(
+        f"""
+        <div class="section-heading">
+            <span class="section-index">{index}</span>
+            <div>
+                <div class="section-title">{title}</div>
+                <div class="section-description">{description}</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_bullets(title, items, empty_text=None):
+    """Bold title followed by a bullet list (or an empty-state line)."""
+
+    if not items and empty_text is None:
+        return
+
+    st.markdown(f"**{title}**")
+
+    if items:
+        for entry in items:
+            st.write(f"- {entry}")
+    else:
+        st.write(empty_text)
+
+
 def render_stage_row(result):
 
     stage = result["stage"] if result else None
 
     finished = stage in {"report", "verified"}
 
+    ask_done = (
+        stage in {"report", "verified"}
+        or (
+            stage == "escalate"
+            and bool(result.get("conversation_history"))
+        )
+    )
+
     steps = [
-        ("01", "SEE", result is not None),
-        ("02", "ASK", result is not None and stage != "analyzing"),
+        ("01", "SEE", result is not None and stage != "analyzing"),
+        ("02", "ASK", ask_done),
         ("03", "RETRIEVE", finished),
         ("04", "REASON", finished),
         ("05", "EXPLAIN", finished),
@@ -1017,6 +1275,32 @@ def render_evidence_reference(index, item, expanded=False):
         )
 
 
+def render_evidence_list(title, chunk_ids, evidence):
+    """List the source and page behind each referenced chunk ID."""
+
+    if not chunk_ids:
+        return
+
+    st.markdown(f"**{title}**")
+
+    for chunk_id in chunk_ids:
+
+        matching = next(
+            (
+                item for item in evidence
+                if str(item["chunk_id"]) == chunk_id
+            ),
+            None,
+        )
+
+        if matching:
+            st.write(
+                f"- {matching.get('source_file', 'Unknown')} "
+                f"â€” Page {matching.get('pdf_page', 'N/A')} "
+                f"(Chunk {chunk_id})"
+            )
+
+
 # -------------------------------------------------------------------
 # Result sections (shared by the live workflow and history records)
 # -------------------------------------------------------------------
@@ -1025,23 +1309,17 @@ def render_escalation(result):
 
     decision = result["diagnostic_decision"]
 
-    st.markdown(
-        '<div class="report-separator"></div>',
-        unsafe_allow_html=True,
-    )
+    render_separator()
 
-    st.warning(
-        "Human investigation is required before proceeding."
-    )
+    st.warning("Human investigation is required before proceeding.")
 
     st.write(decision["reason"])
 
     if decision["information_gaps"]:
-
-        st.markdown("**Unresolved information gaps**")
-
-        for gap in decision["information_gaps"]:
-            st.write(f"- {gap}")
+        render_bullets(
+            "Unresolved information gaps",
+            decision["information_gaps"],
+        )
 
     st.info(
         "The system has stopped automated questioning. "
@@ -1053,10 +1331,7 @@ def render_image_review(result):
 
     status = result["image_status"]
 
-    st.markdown(
-        '<div class="report-separator"></div>',
-        unsafe_allow_html=True,
-    )
+    render_separator()
 
     st.header("Photograph review")
 
@@ -1087,17 +1362,124 @@ def render_image_review(result):
         f"AI-reported image confidence: {visual['confidence']:.0%}"
     )
 
-    if visual["limitations"]:
-
-        st.markdown("**Image limitations**")
-
-        for limitation in visual["limitations"]:
-            st.write(f"- {limitation}")
+    render_bullets("Image limitations", visual["limitations"])
 
     st.info(
         "Upload a clearer photograph of a ring-spinning frame "
         "or a relevant component to continue."
     )
+
+
+def render_possible_cause(index, cause, evidence):
+
+    with st.container(border=True):
+
+        st.markdown(f"**{index}. {cause['cause']}**")
+
+        st.caption(
+            f"Assessment: {cause['assessment'].replace('_', ' ').title()}"
+        )
+
+        st.write(cause["reasoning"])
+
+        render_evidence_list(
+            "Supporting technical evidence",
+            cause["supporting_evidence"],
+            evidence,
+        )
+
+        render_evidence_list(
+            "Contradictory evidence",
+            cause["contradictory_evidence"],
+            evidence,
+        )
+
+        render_bullets("Missing information", cause["missing_information"])
+
+        st.markdown("**Recommended inspection**")
+        st.write(cause["recommended_inspection"])
+
+
+def render_verification(result, interactive):
+    """Stage 6: technician verification form or recorded decision."""
+
+    render_separator()
+
+    render_eyebrow("HUMAN OVERSIGHT")
+
+    st.header("Technician verification")
+
+    st.write(
+        "Review the report and record whether its findings are "
+        "consistent with your inspection. Your response is recorded "
+        "as a human verification decision; it does not independently "
+        "prove a mechanical fault."
+    )
+
+    if result["stage"] == "report" and interactive:
+
+        with st.form("technician_verification_form"):
+
+            verification_status = st.radio(
+                "Your assessment of this report",
+                options=["Confirmed", "Not confirmed", "Inconclusive"],
+                index=2,
+            )
+
+            verification_comments = st.text_area(
+                "Technician comments",
+                placeholder=(
+                    "Add inspection findings, corrections, "
+                    "or additional observations..."
+                ),
+                height=110,
+            )
+
+            verify_submitted = st.form_submit_button(
+                "Submit verification",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if verify_submitted:
+
+            result["verification"] = {
+                "status": verification_status,
+                "comments": verification_comments.strip(),
+            }
+
+            result["stage"] = "verified"
+
+            persist_if_needed(result)
+
+            st.session_state.diagnostic_result = result
+            st.rerun()
+
+    elif result["stage"] == "verified":
+
+        verification = result["verification"]
+
+        if interactive:
+            st.success("Technician verification recorded.")
+
+        st.markdown(
+            f"**Verification status:** {verification['status']}"
+        )
+
+        if verification.get("comments"):
+            st.markdown("**Technician comments**")
+            st.write(verification["comments"])
+
+        st.caption(
+            "Verification is saved with this inspection in the "
+            "diagnostic history."
+        )
+
+    else:
+
+        st.info(
+            "No technician verification was recorded for this inspection."
+        )
 
 
 def render_report(result, interactive):
@@ -1106,15 +1488,9 @@ def render_report(result, interactive):
     visual = result["visual_analysis"]
     report = result["report"]
 
-    st.markdown(
-        '<div class="report-separator"></div>',
-        unsafe_allow_html=True,
-    )
+    render_separator()
 
-    st.markdown(
-        '<div class="eyebrow">INSPECTION OUTPUT</div>',
-        unsafe_allow_html=True,
-    )
+    render_eyebrow("INSPECTION OUTPUT")
 
     st.header("Diagnostic report")
 
@@ -1168,46 +1544,29 @@ def render_report(result, interactive):
             st.markdown("**Visual description**")
             st.write(visual["image_description"])
 
-            st.markdown("**Detected components**")
+            render_bullets(
+                "Detected components",
+                visual["detected_components"],
+                empty_text="No identifiable components were recorded.",
+            )
 
-            if visual["detected_components"]:
+            render_bullets(
+                "Visible conditions",
+                visual["visible_conditions"],
+                empty_text="No specific visible conditions were recorded.",
+            )
 
-                for component in visual["detected_components"]:
-                    st.write(f"- {component}")
-
-            else:
-                st.write("No identifiable components were recorded.")
-
-            st.markdown("**Visible conditions**")
-
-            if visual["visible_conditions"]:
-
-                for condition in visual["visible_conditions"]:
-                    st.write(f"- {condition}")
-
-            else:
-                st.write("No specific visible conditions were recorded.")
-
-            st.markdown("**Possible visual abnormalities**")
-
-            if visual["possible_visual_abnormalities"]:
-
-                for abnormality in visual["possible_visual_abnormalities"]:
-                    st.write(f"- {abnormality}")
-
-            else:
-                st.write("No clear visible abnormalities were identified.")
+            render_bullets(
+                "Possible visual abnormalities",
+                visual["possible_visual_abnormalities"],
+                empty_text="No clear visible abnormalities were identified.",
+            )
 
             st.caption(
                 f"AI-reported image confidence: {visual['confidence']:.0%}"
             )
 
-            if visual["limitations"]:
-
-                st.markdown("**Visual limitations**")
-
-                for limitation in visual["limitations"]:
-                    st.write(f"- {limitation}")
+            render_bullets("Visual limitations", visual["limitations"])
 
     # ---------------------------------------------------------------
     # Reasoning summary
@@ -1225,76 +1584,8 @@ def render_report(result, interactive):
 
         st.markdown("### Possible causes")
 
-        for index, cause in enumerate(
-            report["possible_causes"],
-            start=1,
-        ):
-
-            with st.container(border=True):
-
-                st.markdown(
-                    f"**{index}. {cause['cause']}**"
-                )
-
-                st.caption(
-                    f"Assessment: {cause['assessment'].replace('_', ' ').title()}"
-                )
-
-                st.write(cause["reasoning"])
-
-                if cause["supporting_evidence"]:
-
-                    st.markdown("**Supporting technical evidence**")
-
-                    for chunk_id in cause["supporting_evidence"]:
-
-                        matching = next(
-                            (
-                                item for item in result["evidence"]
-                                if str(item["chunk_id"]) == chunk_id
-                            ),
-                            None,
-                        )
-
-                        if matching:
-
-                            st.write(
-                                f"- {matching.get('source_file', 'Unknown')} "
-                                f"â€” Page {matching.get('pdf_page', 'N/A')} "
-                                f"(Chunk {chunk_id})"
-                            )
-
-                if cause["contradictory_evidence"]:
-
-                    st.markdown("**Contradictory evidence**")
-
-                    for chunk_id in cause["contradictory_evidence"]:
-
-                        matching = next(
-                            (
-                                item for item in result["evidence"]
-                                if str(item["chunk_id"]) == chunk_id
-                            ),
-                            None,
-                        )
-
-                        if matching:
-
-                            st.write(
-                                f"- {matching.get('source_file', 'Unknown')} "
-                                f"â€” Page {matching.get('pdf_page', 'N/A')} "
-                                f"(Chunk {chunk_id})"
-                            )
-
-                if cause["missing_information"]:
-
-                    st.markdown("**Missing information**")
-
-                    for item in cause["missing_information"]:
-                        st.write(f"- {item}")
-
-                st.markdown("**Recommended inspection**")
-                st.write(cause["recommended_inspection"])
+        for index, cause in enumerate(report["possible_causes"], start=1):
+            render_possible_cause(index, cause, result["evidence"])
 
     else:
 
@@ -1339,102 +1630,9 @@ def render_report(result, interactive):
 
     else:
 
-        st.warning(
-            "No relevant technical passages were retrieved."
-        )
+        st.warning("No relevant technical passages were retrieved.")
 
-    # ---------------------------------------------------------------
-    # Stage 6: Technician verification
-    # ---------------------------------------------------------------
-
-    st.markdown(
-        '<div class="report-separator"></div>',
-        unsafe_allow_html=True,
-    )
-
-    st.markdown(
-        '<div class="eyebrow">HUMAN OVERSIGHT</div>',
-        unsafe_allow_html=True,
-    )
-
-    st.header("Technician verification")
-
-    st.write(
-        "Review the report and record whether its findings are "
-        "consistent with your inspection. Your response is recorded "
-        "as a human verification decision; it does not independently "
-        "prove a mechanical fault."
-    )
-
-    if result["stage"] == "report" and interactive:
-
-        with st.form("technician_verification_form"):
-
-            verification_status = st.radio(
-                "Your assessment of this report",
-                options=[
-                    "Confirmed",
-                    "Not confirmed",
-                    "Inconclusive",
-                ],
-                index=2,
-            )
-
-            verification_comments = st.text_area(
-                "Technician comments",
-                placeholder=(
-                    "Add inspection findings, corrections, "
-                    "or additional observations..."
-                ),
-                height=110,
-            )
-
-            verify_submitted = st.form_submit_button(
-                "Submit verification",
-                type="primary",
-                use_container_width=True,
-            )
-
-        if verify_submitted:
-
-            result["verification"] = {
-                "status": verification_status,
-                "comments": verification_comments.strip(),
-            }
-
-            result["stage"] = "verified"
-
-            persist_if_needed(result)
-
-            st.session_state.diagnostic_result = result
-            st.rerun()
-
-    elif result["stage"] == "verified":
-
-        verification = result["verification"]
-
-        if interactive:
-            st.success("Technician verification recorded.")
-
-        st.markdown(
-            f"**Verification status:** {verification['status']}"
-        )
-
-        if verification["comments"]:
-
-            st.markdown("**Technician comments**")
-            st.write(verification["comments"])
-
-        st.caption(
-            "Verification is saved with this inspection in the "
-            "diagnostic history."
-        )
-
-    else:
-
-        st.info(
-            "No technician verification was recorded for this inspection."
-        )
+    render_verification(result, interactive)
 
 
 # -------------------------------------------------------------------
@@ -1446,15 +1644,9 @@ def render_questioning(result):
     current_question = st.session_state.current_question
     decision = result["diagnostic_decision"]
 
-    st.markdown(
-        '<div class="report-separator"></div>',
-        unsafe_allow_html=True,
-    )
+    render_separator()
 
-    st.markdown(
-        '<div class="eyebrow">DIAGNOSTIC INFORMATION</div>',
-        unsafe_allow_html=True,
-    )
+    render_eyebrow("DIAGNOSTIC INFORMATION")
 
     st.header("Additional information required")
 
@@ -1463,9 +1655,7 @@ def render_questioning(result):
         "the relevance of its technical evidence retrieval."
     )
 
-    questions_asked = len(
-        st.session_state.conversation_history
-    )
+    questions_asked = len(st.session_state.conversation_history)
 
     st.caption(f"Question {questions_asked + 1} of 3")
 
@@ -1476,102 +1666,91 @@ def render_questioning(result):
             for gap in decision["information_gaps"]:
                 st.write(f"- {gap}")
 
-    if current_question:
+    if not current_question:
+        return
 
-        with st.form("sequential_follow_up_form"):
+    with st.form("sequential_follow_up_form"):
 
-            st.markdown(
-                f"**{current_question['question']}**"
+        st.markdown(f"**{current_question['question']}**")
+
+        st.caption(f"Why this matters: {current_question['reason']}")
+
+        technician_answer = st.text_area(
+            "Technician response",
+            placeholder=(
+                "Describe what you observed or provide "
+                "an existing measurement..."
+            ),
+            height=110,
+            key=f"technician_answer_{questions_asked + 1}",
+        )
+
+        submitted = st.form_submit_button(
+            "Submit answer",
+            type="primary",
+            use_container_width=True,
+        )
+
+    if not submitted:
+        return
+
+    if not technician_answer.strip():
+        st.warning("Please provide an answer before continuing.")
+        return
+
+    new_history = st.session_state.conversation_history.copy()
+
+    new_history.append({
+        "question": current_question["question"],
+        "answer": technician_answer.strip(),
+    })
+
+    try:
+
+        with st.spinner("Evaluating your response..."):
+
+            decision = generate_next_question(
+                client=azure_client,
+                model=AZURE_MODEL,
+                symptoms=result["symptoms"],
+                visual_analysis=result["visual_analysis"],
+                conversation_history=new_history,
+                max_questions=3,
             )
 
-            st.caption(
-                f"Why this matters: {current_question['reason']}"
-            )
+        result["conversation_history"] = new_history
+        result["diagnostic_decision"] = decision
 
-            technician_answer = st.text_area(
-                "Technician response",
-                placeholder=(
-                    "Describe what you observed or provide "
-                    "an existing measurement..."
-                ),
-                height=110,
-                key=f"technician_answer_{questions_asked + 1}",
-            )
+        st.session_state.conversation_history = new_history
 
-            submitted = st.form_submit_button(
-                "Submit answer",
-                type="primary",
-                use_container_width=True,
-            )
+        if decision["status"] == "continue":
 
-        if submitted:
+            st.session_state.current_question = decision["next_question"]
+            result["stage"] = "asking"
 
-            if not technician_answer.strip():
+        elif decision["status"] == "ready_for_retrieval":
 
-                st.warning("Please provide an answer before continuing.")
+            st.session_state.current_question = None
 
-            else:
+            with st.spinner(
+                "Retrieving evidence and generating diagnostic report..."
+            ):
+                result = complete_diagnostic_analysis(result)
 
-                new_history = (
-                    st.session_state.conversation_history.copy()
-                )
+        elif decision["status"] == "escalate":
 
-                new_history.append({
-                    "question": current_question["question"],
-                    "answer": technician_answer.strip(),
-                })
+            result["stage"] = "escalate"
+            st.session_state.current_question = None
 
-                try:
+        persist_if_needed(result)
 
-                    with st.spinner("Evaluating your response..."):
+        st.session_state.diagnostic_result = result
+        st.rerun()
 
-                        decision = generate_next_question(
-                            client=azure_client,
-                            model=AZURE_MODEL,
-                            symptoms=result["symptoms"],
-                            visual_analysis=result["visual_analysis"],
-                            conversation_history=new_history,
-                            max_questions=3,
-                        )
+    except Exception as exc:
 
-                    result["conversation_history"] = new_history
-                    result["diagnostic_decision"] = decision
+        st.error(f"Could not process the response: {exc}")
 
-                    st.session_state.conversation_history = new_history
-
-                    if decision["status"] == "continue":
-
-                        st.session_state.current_question = (
-                            decision["next_question"]
-                        )
-
-                        result["stage"] = "asking"
-
-                    elif decision["status"] == "ready_for_retrieval":
-
-                        st.session_state.current_question = None
-
-                        with st.spinner(
-                            "Retrieving evidence and generating diagnostic report..."
-                        ):
-
-                            result = complete_diagnostic_analysis(result)
-
-                    elif decision["status"] == "escalate":
-
-                        result["stage"] = "escalate"
-                        st.session_state.current_question = None
-
-                    persist_if_needed(result)
-
-                    st.session_state.diagnostic_result = result
-                    st.rerun()
-
-                except Exception as exc:
-
-                    st.error(
-                        f"Could not process the response: {exc}"
-                    )
 
 def resolve_image_source(uploaded_image, result):
     """Return (bytes, filename, mime_type) for the inspection, or None."""
@@ -1592,16 +1771,104 @@ def resolve_image_source(uploaded_image, result):
 
     return None
 
+
+def run_new_assessment(image_source, symptoms):
+    """Run image analysis and the first diagnostic decision."""
+
+    image_bytes, image_name, image_type = image_source
+
+    st.session_state.diagnostic_result = None
+    st.session_state.conversation_history = []
+    st.session_state.current_question = None
+
+    try:
+        image_type = validate_image_upload(image_bytes)
+
+        created = datetime.now()
+        result_data = {
+            "id": f"{created:%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}",
+            "created_at": created.isoformat(timespec="seconds"),
+            "filename": image_name,
+            "image": image_bytes,
+            "image_type": image_type,
+            "symptoms": symptoms.strip(),
+            "visual_analysis": None,
+            "image_status": None,
+            "diagnostic_decision": None,
+            "conversation_history": [],
+            "evidence": [],
+            "report": None,
+            "verification": None,
+            "stage": "analyzing",
+        }
+
+        with st.spinner("Analyzing photograph..."):
+
+            visual_analysis = analyze_machine_image(
+                result_data["image"],
+                result_data["image_type"],
+            )
+
+        result_data["visual_analysis"] = visual_analysis
+        result_data["image_status"] = visual_analysis["image_status"]
+
+        if visual_analysis["image_status"] == "relevant":
+
+            with st.spinner("Evaluating diagnostic information..."):
+
+                decision = generate_next_question(
+                    client=azure_client,
+                    model=AZURE_MODEL,
+                    symptoms=result_data["symptoms"],
+                    visual_analysis=visual_analysis,
+                    conversation_history=[],
+                    max_questions=3,
+                )
+
+            result_data["diagnostic_decision"] = decision
+
+            if decision["status"] == "continue":
+
+                result_data["stage"] = "asking"
+                st.session_state.current_question = decision["next_question"]
+
+            elif decision["status"] == "ready_for_retrieval":
+
+                with st.spinner(
+                    "Retrieving evidence and generating diagnostic report..."
+                ):
+                    result_data = complete_diagnostic_analysis(result_data)
+
+            elif decision["status"] == "escalate":
+
+                result_data["stage"] = "escalate"
+
+        else:
+
+            result_data["stage"] = "image_review"
+
+        persist_if_needed(result_data)
+
+        st.session_state.diagnostic_result = result_data
+        st.rerun()
+
+    except Exception as exc:
+
+        st.session_state.diagnostic_result = None
+        st.session_state.current_question = None
+
+        st.error(f"Diagnostic processing failed: {exc}")
+
+
 def render_current_diagnosis():
 
     result = st.session_state.diagnostic_result
 
     render_page_header(
         "DIAGNOSTIC WORKSPACE Â· RING-SPINNING EQUIPMENT",
-        "Machine investigation",
-        "Investigate machine conditions using your observations and "
-        "relevant technical evidence. Upload a photograph, describe the "
-        "symptoms, and retrieve supporting references for your inspection.",
+        "Machine investigation.",
+        "Upload a clear photograph of the affected equipment and "
+        "describe the symptoms you have observed.",
     )
 
     render_stage_row(result)
@@ -1612,25 +1879,17 @@ def render_current_diagnosis():
 
     with st.container(border=True):
 
-        st.markdown(
-            """
-            <div class="section-heading">
-                <span class="section-index">01</span>
-                <div>
-                    <div class="section-title">Machine image</div>
-                    <div class="section-description">
-                        Add a clear photograph of the affected equipment
-                        or component.
-                    </div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        render_section_heading(
+            "01",
+            "Machine image",
+            "Add a clear photograph of the affected equipment "
+            "or component.",
         )
 
         uploaded_image = st.file_uploader(
             "Upload photograph",
             type=["png", "jpg", "jpeg", "webp"],
+            max_upload_size=10,
             help="Supported formats: PNG, JPG, JPEG and WEBP.",
             label_visibility="collapsed",
             key="machine_image",
@@ -1638,18 +1897,26 @@ def render_current_diagnosis():
 
         if uploaded_image is not None:
 
-            st.image(
-                uploaded_image.getvalue(),
-                caption=uploaded_image.name,
-                use_container_width=True,
-            )
+            image_bytes = uploaded_image.getvalue()
 
-            st.markdown(
-                '<div class="upload-note">'
-                'Image added to this inspection.'
-                '</div>',
-                unsafe_allow_html=True,
-            )
+            try:
+                validate_image_upload(image_bytes)
+
+                st.image(
+                    image_bytes,
+                    caption=uploaded_image.name,
+                    use_container_width=True,
+                )
+
+                st.markdown(
+                    '<div class="upload-note">'
+                    'Image added to this inspection.'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
+
+            except ValueError as exc:
+                st.error(f"Invalid image: {exc}")
 
         elif result and result.get("image"):
 
@@ -1671,7 +1938,7 @@ def render_current_diagnosis():
             st.markdown(
                 """
                 <div class="upload-placeholder">
-                    <div class="upload-symbol">ï¼‹</div>
+                    <div class="upload-symbol"></div>
                     <div class="upload-title">
                         Add equipment photograph
                     </div>
@@ -1689,19 +1956,10 @@ def render_current_diagnosis():
 
     with st.container(border=True):
 
-        st.markdown(
-            """
-            <div class="section-heading">
-                <span class="section-index">02</span>
-                <div>
-                    <div class="section-title">Observed symptoms</div>
-                    <div class="section-description">
-                        Describe what you have noticed during machine operation.
-                    </div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        render_section_heading(
+            "02",
+            "Observed symptoms",
+            "Describe what you have noticed during machine operation.",
         )
 
         symptoms = st.text_area(
@@ -1728,9 +1986,8 @@ def render_current_diagnosis():
             """,
             unsafe_allow_html=True,
         )
-
     # ---------------------------------------------------------------
-    # Call to action
+    # 03 Call to action
     # ---------------------------------------------------------------
 
     st.markdown(
@@ -1739,7 +1996,7 @@ def render_current_diagnosis():
     )
 
     generate = st.button(
-        "Generate assessment  â†’",
+        "Generate assessment",
         type="primary",
         use_container_width=True,
     )
@@ -1749,108 +2006,13 @@ def render_current_diagnosis():
         image_source = resolve_image_source(uploaded_image, result)
 
         if image_source is None:
-
             st.error("Upload a machine photograph before continuing.")
 
         elif not symptoms.strip():
-
             st.warning("Describe at least one observed symptom.")
 
         else:
-
-            image_bytes, image_name, image_type = image_source
-
-            st.session_state.diagnostic_result = None
-            st.session_state.conversation_history = []
-            st.session_state.current_question = None
-
-            try:
-
-                created = datetime.now()
-
-                result_data = {
-                    "id": (
-                        f"{created:%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
-                    ),
-                    "created_at": created.isoformat(timespec="seconds"),
-                    "filename": image_name,
-                    "image": image_bytes,
-                    "image_type": image_type,
-                    "symptoms": symptoms.strip(),
-                    "visual_analysis": None,
-                    "image_status": None,
-                    "diagnostic_decision": None,
-                    "conversation_history": [],
-                    "evidence": [],
-                    "report": None,
-                    "verification": None,
-                    "stage": "analyzing",
-                }
-
-                with st.spinner("Validating photograph..."):
-
-                    visual_analysis = analyze_machine_image(
-                        result_data["image"],
-                        result_data["image_type"],
-                    )
-
-                result_data["visual_analysis"] = visual_analysis
-                result_data["image_status"] = visual_analysis["image_status"]
-
-                if visual_analysis["image_status"] == "relevant":
-
-                    with st.spinner("Evaluating diagnostic information..."):
-
-                        decision = generate_next_question(
-                            client=azure_client,
-                            model=AZURE_MODEL,
-                            symptoms=result_data["symptoms"],
-                            visual_analysis=visual_analysis,
-                            conversation_history=[],
-                            max_questions=3,
-                        )
-
-                    result_data["diagnostic_decision"] = decision
-
-                    if decision["status"] == "continue":
-
-                        result_data["stage"] = "asking"
-
-                        st.session_state.current_question = (
-                            decision["next_question"]
-                        )
-
-                    elif decision["status"] == "ready_for_retrieval":
-
-                        with st.spinner(
-                            "Retrieving evidence and generating diagnostic report..."
-                        ):
-
-                            result_data["conversation_history"] = []
-
-                            result_data = complete_diagnostic_analysis(
-                                result_data
-                            )
-
-                    elif decision["status"] == "escalate":
-
-                        result_data["stage"] = "escalate"
-
-                else:
-
-                    result_data["stage"] = "image_review"
-
-                persist_if_needed(result_data)
-
-                st.session_state.diagnostic_result = result_data
-                st.rerun()
-
-            except Exception as exc:
-
-                st.session_state.diagnostic_result = None
-                st.session_state.current_question = None
-
-                st.error(f"Diagnostic processing failed: {exc}")
+            run_new_assessment(image_source, symptoms)
 
     # ---------------------------------------------------------------
     # Everything below appears in sequence under the inputs:
@@ -1859,20 +2021,19 @@ def render_current_diagnosis():
 
     result = st.session_state.diagnostic_result
 
-    if result and result["stage"] == "asking":
+    if not result:
+        return
+
+    stage = result["stage"]
+
+    if stage == "asking":
         render_questioning(result)
-
-    result = st.session_state.diagnostic_result
-
-    if result and result["stage"] == "escalate":
+    elif stage == "escalate":
         render_escalation(result)
-
-    if result and result["stage"] == "image_review":
+    elif stage == "image_review":
         render_image_review(result)
-
-    if result and result["stage"] in {"report", "verified"}:
+    elif stage in {"report", "verified"}:
         render_report(result, interactive=True)
-
 
 # -------------------------------------------------------------------
 # Page: Diagnostic history
@@ -1914,7 +2075,9 @@ def render_history():
 
             with text_column:
 
-                badge_class = "status-badge ok" if verified else "status-badge"
+                badge_class = (
+                    "status-badge ok" if verified else "status-badge"
+                )
 
                 st.markdown(
                     f'<div class="hist-title">'
@@ -1938,13 +2101,12 @@ def render_history():
                     args=(record["id"],),
                 )
 
-
 def render_record():
 
     record = load_record(st.session_state.selected_record)
 
     st.button(
-        "â†  Back to history",
+        "Back to history",
         key="back_to_history",
         on_click=go_to,
         args=("history",),
@@ -1988,20 +2150,10 @@ def render_knowledge():
 
     with st.container(border=True):
 
-        st.markdown(
-            """
-            <div class="section-heading">
-                <span class="section-index">?</span>
-                <div>
-                    <div class="section-title">Search references</div>
-                    <div class="section-description">
-                        Describe a component, symptom or fault in your
-                        own words.
-                    </div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        render_section_heading(
+            "?",
+            "Search references",
+            "Describe a component, symptom or fault in your own words.",
         )
 
         with st.form("knowledge_search_form"):
@@ -2012,17 +2164,17 @@ def render_knowledge():
                 placeholder="e.g. causes of excessive spindle vibration",
                 label_visibility="collapsed",
             )
-            query = str(query or "").strip()
-
             searched = st.form_submit_button(
-                "Search technical references  â†’",
+                "Search technical references",
                 type="primary",
                 use_container_width=True,
             )
 
+    query = str(query or "").strip()
+    normalized_query = normalize_query(query)
     if searched:
 
-        if not query.strip():
+        if not query:
 
             st.warning("Enter a search query.")
 
@@ -2030,52 +2182,90 @@ def render_knowledge():
 
             try:
 
-                with st.spinner("Searching technical documentation..."):
+                with st.spinner("Searching and validating technical evidence..."):
 
                     found = retrieve_chunks(
-                        query=query.strip(),
+                        query=normalized_query,
                         top_k=3,
                         rerank=True,
                     )
 
-                if not isinstance(found, list):
-                    raise ValueError(
-                        "Retrieval must return a list of passages."
-                    )
+                    if not isinstance(found, list):
+                        raise ValueError(
+                            "Retrieval must return a list of passages."
+                        )
 
-                st.session_state.knowledge_query = query.strip()
+                    validation = validate_retrieved_evidence(normalized_query, found)
+
+                st.session_state.knowledge_query = query
                 st.session_state.knowledge_results = found
+                st.session_state.knowledge_validation = validation
 
             except Exception as exc:
 
+                st.session_state.knowledge_results = None
+                st.session_state.knowledge_validation = None
                 st.error(f"Search failed: {exc}")
 
     results = st.session_state.knowledge_results
+    validation = st.session_state.knowledge_validation
 
-    if results is not None:
+    if results is None or validation is None:
+        return
 
-        st.markdown(
-            f"### Results for â€œ{html.escape(st.session_state.knowledge_query)}â€"
+    st.markdown(
+        f"### Results for {html.escape(st.session_state.knowledge_query)}"
+    )
+    if normalized_query != st.session_state.knowledge_query:
+        st.caption(f"Corrected search query: {normalized_query}")
+
+    if validation["domain_status"] == "out_of_domain":
+
+        st.warning(
+            "This query is outside LOOMIQ's ring-spinning diagnostic scope. "
+            "Try a ring-frame component, symptom, or machinery fault."
+        )
+        return
+
+    if validation["domain_status"] == "uncertain":
+
+        st.info(
+            "Please add specific ring-spinning machine or component context "
+            "so the search can be assessed reliably."
+        )
+        return
+
+    if validation["sufficiency_status"] != "sufficient":
+
+        st.warning(validation["message"])
+        return
+
+    accepted_results = validation["accepted_evidence"]
+
+    if accepted_results:
+
+        st.success(
+            f"{len(accepted_results)} passage(s) passed preliminary "
+            "evidence validation."
         )
 
-        if results:
+        for index, item in enumerate(accepted_results, start=1):
 
-            for index, item in enumerate(results, start=1):
+            render_evidence_reference(
+                index,
+                {**item, "chunk_id": item.get("chunk_id", "N/A")},
+                expanded=(index == 1),
+            )
 
-                if isinstance(item, dict) and "text" in item:
-                    render_evidence_reference(
-                        index,
-                        {
-                            **item,
-                            "chunk_id": item.get("chunk_id", "N/A"),
-                        },
-                        expanded=(index == 1),
-                    )
+        st.caption(
+            "Validation is a preliminary rule-based check, not proof of "
+            "technical correctness. Verify conclusions against the cited "
+            "source documentation."
+        )
 
-        else:
+    else:
 
-            st.info("No relevant technical passages were found.")
-
+        st.info("No accepted technical evidence was found for this query.")
 
 # -------------------------------------------------------------------
 # Page router
