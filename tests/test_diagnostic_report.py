@@ -103,8 +103,8 @@ class TestDiagnosticReport(unittest.TestCase):
         self.functions = load_report_functions()
 
         self.client = MagicMock()
-        self.functions["azure_client"] = self.client
-        self.functions["AZURE_MODEL"] = "test-model"
+        self.functions["llm_client"] = self.client
+        self.functions["LLM_MODEL"] = "test-model"
 
         self.evidence = [
             {
@@ -228,7 +228,7 @@ class TestDiagnosticReport(unittest.TestCase):
         self.assertIn("limitations", report)
         self.assertIn("information_gaps", report)
 
-    def test_no_evidence_does_not_call_azure(self):
+    def test_no_evidence_does_not_call_llm(self):
         self.generate(evidence=[])
 
         self.client.chat.completions.create.assert_not_called()

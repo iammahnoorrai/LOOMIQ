@@ -34,6 +34,7 @@ DOMAIN_TERMS = (
     "yarn breaks",
     "end break",
     "end breaks",
+    "yarn hairiness",
     "traveller wear",
     "spindle vibration",
     "balloon instability",
@@ -67,28 +68,21 @@ CONCEPT_GROUPS = {
         "vibratory",
     ),
     "yarn_break": (
-        "yarn break",
-        "yarn breaks",
-        "yarn end break",
-        "yarn end breaks",
-        "end break",
-        "end breaks",
-        "yarn breakage",
-    ),
+    "yarn break",
+    "yarn breaks",
+    "yarn end break",
+    "yarn end breaks",
+    "end break",
+    "end breaks",
+    "yarn breakage",
+),
     "traveller": (
         "traveller",
         "travellers",
         "traveler",
         "travelers",
     ),
-    "ring": (
-        "ring frame",
-        "ring spinning",
-        "spinning ring",
-        "ring rail",
-        "ring alignment",
-        "ring",
-    ),
+    
     "drafting": (
         "drafting",
         "drafting system",
@@ -490,6 +484,44 @@ def _numeric_evidence_is_sufficient(query, evidence_text):
 
     return False
 
+def _has_explicit_cause_heading(query, evidence_text):
+    """
+    Recognize technical-manual cause lists introduced by headings
+    such as 'Causes of yarn hairiness'.
+    """
+    query_concepts = _matched_concepts(query)
+    normalized = _normalize(evidence_text)
+
+    heading = re.search(
+        r"\bcauses?\s+of\s+(.{1,120}?)(?=•)",
+        normalized,
+    )
+
+    if not heading:
+        return False
+
+    heading_concepts = _matched_concepts(heading.group(1))
+
+    if not query_concepts.issubset(heading_concepts):
+        return False
+
+    # Examine the list introduced by the heading.
+    cause_list = normalized[heading.end():]
+
+    # Avoid treating corrective-action instructions as causes.
+    cause_list = re.split(
+        r"\bcorrective action\b",
+        cause_list,
+        maxsplit=1,
+    )[0]
+
+    list_items = [
+        item.strip()
+        for item in cause_list.split("•")
+        if item.strip()
+    ]
+
+    return bool(list_items)
 
 def _cause_evidence_is_sufficient(query, evidence_text):
     """
@@ -499,6 +531,8 @@ def _cause_evidence_is_sufficient(query, evidence_text):
     effect side of the causal relationship.
     """
     query_concepts = _matched_concepts(query)
+    if _has_explicit_cause_heading(query, evidence_text):
+     return True
 
     passive_causal_phrases = (
         "may be caused by",
@@ -546,8 +580,6 @@ def _cause_evidence_is_sufficient(query, evidence_text):
             for match in re.finditer(pattern, normalized):
                 effect_side = normalized[match.end():].lstrip()
 
-                # "Cause(s) of ..." is usually a noun heading,
-                # not an active causal relationship.
                 if phrase in ("cause", "causes") and effect_side.startswith("of "):
                     continue
 
@@ -741,26 +773,71 @@ def validate_retrieved_evidence(query, evidence):
     else:
         result["relevance_status"] = "irrelevant"
 
-    sufficiency = assess_evidence_sufficiency(query, relevant_evidence)
+    
+    # -----------------------------------------------------
+    # Assess sufficiency independently for every passage
+    # -----------------------------------------------------
 
-    result["sufficiency_status"] = sufficiency["status"]
-    result["sufficiency_reason"] = sufficiency["reason"]
+    sufficient_evidence = []
 
-    if sufficiency["status"] == "sufficient":
-        result["accepted_evidence"] = relevant_evidence
+    for item in relevant_evidence:
+
+        passage_sufficiency = assess_evidence_sufficiency(
+            query,
+            [item],
+        )
+
+        chunk_id = item.get("chunk_id")
+
+        for assessment in result["passage_assessments"]:
+            if assessment["chunk_id"] == chunk_id:
+                assessment["sufficiency_status"] = (
+                    passage_sufficiency["status"]
+                )
+                assessment["sufficiency_reason"] = (
+                    passage_sufficiency["reason"]
+                )
+                break
+
+        if passage_sufficiency["status"] == "sufficient":
+
+            sufficient_evidence.append(item)
+
+        else:
+
+            result["rejected_evidence"].append({
+                "evidence": item,
+                "reason": passage_sufficiency["reason"],
+            })
+
+    # -----------------------------------------------------
+    # Final evidence decision
+    # -----------------------------------------------------
+
+    result["accepted_evidence"] = sufficient_evidence
+
+    if sufficient_evidence:
+
+        result["sufficiency_status"] = "sufficient"
+
+        result["sufficiency_reason"] = (
+            "At least one individual relevant passage provides "
+            "sufficient evidence to answer the question."
+        )
+
         result["message"] = (
             "Relevant evidence passed the preliminary sufficiency checks. "
             "Verify the source passages before relying on technical conclusions."
         )
+
     else:
-        for item in relevant_evidence:
-            result["rejected_evidence"].append({
-                "evidence": item,
-                "reason": (
-                    "The passage is relevant, but the retrieved evidence "
-                    "does not sufficiently answer the question."
-                ),
-            })
+
+        result["sufficiency_status"] = "insufficient"
+
+        result["sufficiency_reason"] = (
+            "No individual relevant passage provides sufficient evidence "
+            "to answer the question."
+        )
 
         result["message"] = (
             "Relevant passages were found, but they do not provide sufficient "
@@ -768,6 +845,3 @@ def validate_retrieved_evidence(query, evidence):
         )
 
     return result
-
-
-

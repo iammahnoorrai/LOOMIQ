@@ -188,14 +188,14 @@ Return exactly one question when status is continue.
                 "content": json.dumps(context),
             },
         ],
-        response_format={"type": "json_object"},
+        # response_format={"type": "json_object"},
         max_completion_tokens=700,
     )
 
     content = response.choices[0].message.content
 
     if not content:
-        raise ValueError("Azure returned an empty diagnostic response.")
+        raise ValueError("LLM returned an empty diagnostic response.")
 
     result = json.loads(content)
 

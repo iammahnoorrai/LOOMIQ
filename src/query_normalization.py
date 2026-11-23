@@ -4,6 +4,7 @@
 # Conservative corrections for common spelling mistakes in user queries.
 # Unknown words and technical terminology are deliberately left unchanged.
 QUERY_CORRECTIONS = {
+    # Existing corrections
     "yran": "yarn",
     "spining": "spinning",
     "spinnning": "spinning",
@@ -12,6 +13,32 @@ QUERY_CORRECTIONS = {
     "acccessive": "excessive",
     "acessive": "excessive",
     "excesssive": "excessive",
+    "axcesive": "excessive",
+    "brakage": "breakage",
+    "brakages": "breakages",
+    "breakge": "breakage",
+    "excessiv": "excessive",
+
+    # Additional common corrections
+    "viberation": "vibration",
+    "vibraton": "vibration",
+    "vibratoin": "vibration",
+    "excesive": "excessive",
+    "frequnt": "frequent",
+    "frequantly": "frequently",
+    "brocken": "broken",
+    "looss": "loose",
+    "loosenesss": "looseness",
+    "noisey": "noisy",
+    "abnormaly": "abnormally",
+    "maintainance": "maintenance",
+    "lubricaton": "lubrication",
+    "bearng": "bearing",
+    "bearigns": "bearings",
+    "spindel": "spindle",
+    "spindels": "spindles",
+    "traveler": "traveller",
+    "travlers": "travellers",
 }
 
 
