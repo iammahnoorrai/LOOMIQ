@@ -1,0 +1,29 @@
+{
+    "id": "chatcmpl-8g8f9vkgacf7c5w2lwq7vx",
+    "object": "chat.completion",
+    "created": 1795578435,
+    "model": "qwen/qwen3-vl-4b",
+    "choices": [
+        {
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": "{\n  \"image_status\": \"unrelated\",\n  \"confidence\": 0.98,\n  \"image_description\": \"A tabby cat sitting on a stone surface against a blurred background of bare tree branches.\",\n  \"detected_components\": [],\n  \"visible_conditions\": [],\n  \"possible_visual_abnormalities\": [],\n  \"limitations\": [],\n  \"reason\": \"The photograph depicts a domestic cat, not any ring-spinning machinery or its components. No textile equipment is visible, and therefore no diagnostic assessment is possible.\"\n}",
+                "reasoning_content": "",
+                "tool_calls": []
+            },
+            "logprobs": null,
+            "finish_reason": "stop"
+        }
+    ],
+    "usage": {
+        "prompt_tokens": 381,
+        "completion_tokens": 109,
+        "total_tokens": 490,
+        "completion_tokens_details": {
+            "reasoning_tokens": 0
+        }
+    },
+    "stats": {},
+    "system_fingerprint": "qwen/qwen3-vl-4b"
+}
