@@ -85,8 +85,11 @@ def load_report_functions() -> dict[str, Any]:
 
     ast.fix_missing_locations(isolated_module)
 
+    from src.evidence_validation import validate_retrieved_evidence
+
     namespace: dict[str, Any] = {
         "json": json,
+        "validate_retrieved_evidence": validate_retrieved_evidence,
     }
 
     exec(
@@ -209,6 +212,19 @@ class TestDiagnosticReport(unittest.TestCase):
                 "chunk_id": "  chunk-001  ",
             }
         ]
+
+        # Isolate chunk ID validation from technical evidence filtering.
+        self.functions["validate_retrieved_evidence"] = MagicMock(
+            return_value={
+                "accepted_evidence": evidence,
+                "domain_status": "valid",
+                "relevance_status": "relevant",
+                "sufficiency_status": "sufficient",
+                "sufficiency_reason": "Test validation.",
+                "message": "Test evidence accepted.",
+                "passage_assessments": [],
+            }
+        )
 
         retrieved = self.retrieve(evidence)
 

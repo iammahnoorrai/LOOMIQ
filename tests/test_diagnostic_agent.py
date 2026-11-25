@@ -11,6 +11,11 @@ class TestDiagnosticAgent(unittest.TestCase):
         self.client = MagicMock()
         self.model = "test-model"
 
+        # Simulate a successful OpenAI-compatible API response.
+        self.client.chat.completions.create.return_value.choices[
+            0
+        ].finish_reason = "stop"
+
         self.symptoms = "Unusual vibration around the spindle."
 
         self.visual_analysis = {

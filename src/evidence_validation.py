@@ -462,18 +462,36 @@ def _has_positive_causal_statement(sentence):
 
     return _contains_term(normalized, CAUSAL_PHRASES)
 
-
 def _numeric_evidence_is_sufficient(query, evidence_text):
     """
-    Require the component, replacement/interval relationship,
+    Require the component, machine context, replacement relationship,
     and time value to occur in the same sentence.
     """
     query_concepts = _matched_concepts(query)
+
+    # Identify whether the question explicitly requires ring-frame context.
+    requires_ring_frame_context = _contains_term(
+        query,
+        (
+            "ring frame",
+            "ring spinning frame",
+        ),
+    )
 
     for sentence in _sentences(evidence_text):
         sentence_concepts = _matched_concepts(sentence)
 
         if not query_concepts.issubset(sentence_concepts):
+            continue
+
+        # Do not accept generic bearing evidence for a ring-frame question.
+        if requires_ring_frame_context and not _contains_term(
+            sentence,
+            (
+                "ring frame",
+                "ring spinning frame",
+            ),
+        ):
             continue
 
         if not _contains_term(sentence, INTERVAL_ACTIONS):

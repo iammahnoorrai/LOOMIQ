@@ -1,53 +1,115 @@
 # Evidence-Driven Multimodal Diagnostic Agent
 
-Evidence-Driven Multimodal Diagnostic Agent for Ring-Spinning Machinery.
+**An AI-assisted diagnostic system for ring-spinning machinery.**
 
-## Knowledge-base ingestion and retrieval
+LOOMIQ is an evidence-driven multimodal diagnostic agent designed to support the investigation of operational issues in ring-spinning machinery. It combines machine-image analysis, technician-provided symptoms, technical knowledge retrieval, and evidence-based reasoning to generate structured diagnostic reports.
 
-The current document pipeline ingests PDF manuals, extracts searchable text,
-splits it into source-linked chunks, embeds the chunks, and persists them in
-ChromaDB. The raw PDFs remain the source of truth; processed files are created
-under `data/processed/`.
+The system follows a human-in-the-loop approach: AI-generated findings and recommendations support technical investigation, while the technician retains responsibility for verifying the actual machine condition.
+
+## Knowledge Base Ingestion and Retrieval
+
+The knowledge-base pipeline processes technical PDF manuals into searchable text chunks and vector embeddings. It generates a NumPy-based embedding index for the application's current retrieval workflow. It can also build a separate persistent ChromaDB collection for vector storage and independent retrieval testing.
+
+The original PDF manuals remain the source of truth, while extracted text, chunks, embeddings, and vector indexes are generated under `data/processed/`.
 
 ### Pipeline
 
-1. **Add source PDFs.** Place PDF files under `data/raw/`. The extractor searches
-   this directory recursively, so files may be organized in subdirectories.
-2. **Extract page text.** Run `python src/extract_pdfs.py`. The script uses
-   `pypdf` to extract text page by page, skips pages with no extractable text,
-   and saves one JSON file per PDF under `data/processed/extracted_text/`.
-   Each page record preserves the original filename, project-relative source
-   path, one-based PDF page number, and text. Scanned pages that contain no
-   extractable text are not OCR-processed by this pipeline.
-3. **Create chunks.** Run `python src/chunk_text.py`. It normalizes whitespace,
-   filters empty and known non-informative page artifacts, then splits each
-   page's text into chunks of up to 1,000 characters with a 150-character
-   overlap. Chunks are kept within their source page and include a stable
-   `chunk_id`, source filename/path, PDF page, chunk number, and text. Chunk
-   JSON files are written to `data/processed/chunks/`.
-4. **Validate extracted data and chunks.** Run `python src/validate_data.py`.
-   This checks JSON structure, required fields, duplicate pages and chunk IDs,
-   and whether chunk source-page references resolve to extracted records.
-5. **Generate embeddings.** Run `python src/build_embeddings.py`. It loads the
-   chunk JSON records, rejects duplicate IDs and invalid data, and embeds each
-   chunk using `sentence-transformers/all-MiniLM-L6-v2` in batches of 32.
-   Embeddings are normalized for cosine similarity. The script saves:
-   - `data/processed/embeddings/embeddings.npy` — the vector matrix
-   - `data/processed/embeddings/records.json` — chunk text and provenance,
-     in the same order as the vectors
-   - `data/processed/embeddings/index_info.json` — model, dimension, count, and
-     similarity configuration
-6. **Store vectors in ChromaDB.** Run `python src/build_chroma_index.py`.
-   It validates the saved vectors and source records, then adds them in batches
-   of 100 to the `ring_spinning_technical_evidence` collection using cosine
-   distance. ChromaDB persists its database under `data/processed/chroma/`;
-   source metadata (filename, path, page, and chunk number) is stored with each
-   vector. The script verifies that the final collection count matches the
-   number of records.
+1. **Add source PDFs.**
 
-### Build commands
+   Place PDF files under `data/raw/`. The extractor searches this directory recursively, so files may be organized into subdirectories.
 
-Run these commands from the repository root, in order:
+2. **Extract page text.**
+
+   Run:
+
+   ```bash
+   python src/extract_pdfs.py
+   ```
+
+   The script uses `pypdf` to extract text page by page. Pages without extractable text are skipped. Extracted content is saved as JSON files under `data/processed/extracted_text/`.
+
+   Each page record preserves:
+   - Original filename
+   - Project-relative source path
+   - One-based PDF page number
+   - Extracted text
+
+   Scanned pages without extractable text are not OCR-processed by this pipeline.
+
+3. **Create text chunks.**
+
+   Run:
+
+   ```bash
+   python src/chunk_text.py
+   ```
+
+   The script normalizes whitespace, filters empty and known non-informative page artifacts, and splits page text into chunks of up to 1,000 characters with a 150-character overlap.
+
+   Chunks remain within their original source pages and include:
+   - Stable `chunk_id`
+   - Source filename and path
+   - PDF page number
+   - Chunk number
+   - Chunk text
+
+   Generated chunk files are saved under `data/processed/chunks/`.
+
+4. **Validate extracted data and chunks.**
+
+   Run:
+
+   ```bash
+   python src/validate_data.py
+   ```
+
+   This stage checks JSON structure, required fields, duplicate page records, duplicate chunk IDs, and whether chunk source-page references resolve to extracted records.
+
+5. **Generate embeddings.**
+
+   Run:
+
+   ```bash
+   python src/build_embeddings.py
+   ```
+
+   The script loads the chunk records, validates their structure, rejects duplicate IDs, and generates vector embeddings using:
+
+   `sentence-transformers/all-MiniLM-L6-v2`
+
+   Embeddings are generated in batches of 32 and normalized for cosine similarity.
+
+   The following files are produced:
+
+   | File | Description |
+   |---|---|
+   | `data/processed/embeddings/embeddings.npy` | Numerical embedding matrix |
+   | `data/processed/embeddings/records.json` | Chunk text and source metadata, aligned with the embedding matrix |
+   | `data/processed/embeddings/index_info.json` | Embedding model, vector dimensions, record count, and similarity configuration |
+
+6. **Build the ChromaDB index.**
+
+   Run:
+
+   ```bash
+   python src/build_chroma_index.py
+   ```
+
+   This script validates the saved embeddings and source records before inserting them into the persistent ChromaDB collection:
+
+   `ring_spinning_technical_evidence`
+
+   Vectors are inserted in batches of 100 using cosine distance. Source metadata, including filename, path, page number, and chunk number, is stored with each vector.
+
+   The ChromaDB database is persisted under:
+
+   `data/processed/chroma/`
+
+   After insertion, the script verifies that the collection count matches the number of source records.
+
+### Build Commands
+
+Run the following commands from the repository root, in the specified order:
 
 ```bash
 python src/extract_pdfs.py
@@ -57,30 +119,117 @@ python src/build_embeddings.py
 python src/build_chroma_index.py
 ```
 
-The Python dependencies used by these stages include `pypdf`,
-`sentence-transformers`, `numpy`, and `chromadb`. Install the project's
-dependencies in the active Python environment before running the pipeline.
+Each stage depends on the output generated by the preceding stages.
 
-The Chroma index builder deliberately stops if the collection already contains
-records, to avoid duplicate or conflicting inserts. Review the existing
-collection before rebuilding; do not assume that rerunning the builder updates
-or replaces it.
+### Important ChromaDB Consideration
 
-### Retrieving evidence
+The ChromaDB index builder deliberately stops if the target collection already contains records. This prevents duplicate or conflicting insertions.
 
-The application and `python src/retrieve_chunks.py "your question"` currently
-retrieve from the saved NumPy embedding matrix: the query is embedded with the
-same model, normalized, and ranked by dot product (equivalent to cosine
-similarity for these normalized vectors). The result includes the chunk text,
-similarity, filename, page, and chunk ID. The Python `retrieve_chunks` function
-also supports optional technical phrase reranking; the command-line interface
-uses the default semantic ranking.
+Before rebuilding the index, inspect the existing collection. Do not assume that rerunning the builder updates or replaces existing records.
 
-ChromaDB is built as a persistent vector index separately. Its query path is
-exercised by `python src/test_chroma_retrieval.py`, which runs a sample query
-and checks that results include source and page metadata. The application
-retriever does not currently query ChromaDB directly.
+## Retrieving Technical Evidence
 
-Retrieval returns relevant source passages, not proof of a diagnosis or
-cause-and-effect relationship. Verify the source passage and its context before
-using it as diagnostic evidence.
+The application's current retrieval workflow uses the saved NumPy embedding matrix rather than querying ChromaDB directly.
+
+The retrieval process follows these steps:
+
+1. The technician's symptom description is normalized.
+2. The query is converted into an embedding using the configured embedding model.
+3. The query embedding is normalized.
+4. Similarity scores are calculated against the stored embeddings using dot product, which is equivalent to cosine similarity when both vectors are normalized.
+5. The most relevant chunks are selected.
+6. Optional technical phrase-based reranking is applied to improve the relevance of the retrieved passages.
+
+The retrieval function returns source-linked information, including:
+- Retrieved technical passage
+- Similarity score
+- Source filename
+- PDF page number
+- Chunk ID
+
+The retrieval module can also be tested independently from the command line:
+
+```bash
+python src/retrieve_chunks.py "your question"
+```
+
+The command-line interface uses the default semantic ranking configuration.
+
+### ChromaDB Retrieval Testing
+
+ChromaDB is maintained as a separate persistent vector index. Its query functionality is exercised independently through:
+
+```bash
+python src/test_chroma_retrieval.py
+```
+
+This script performs a sample query and checks whether the retrieved results contain the expected source and page metadata.
+
+**Important:** The current application retriever does not query the ChromaDB collection directly. Its active retrieval backend is the saved NumPy embedding matrix.
+
+## Diagnostic Workflow
+
+LOOMIQ follows a structured six-stage workflow:
+
+1. **SEE** - Analyze the uploaded machine image to identify visible components and observations.
+2. **ASK** - Collect additional information through technician-focused symptom questions.
+3. **RETRIEVE** - Search the technical knowledge base for relevant source passages.
+4. **REASON** - Evaluate retrieved information and apply evidence-validation checks.
+5. **EXPLAIN** - Generate a structured diagnostic report with findings, possible causes, and further investigation steps.
+6. **VERIFY** - Allow the technician to review and record whether the findings are confirmed, not confirmed, or inconclusive.
+
+The workflow is designed to support technical investigation rather than replace qualified maintenance personnel.
+
+## Evidence Validation and Reliability
+
+Retrieved passages are not automatically treated as valid diagnostic evidence.
+
+The system applies relevance and evidence-sufficiency checks to reduce the risk of presenting unrelated or insufficient technical information as a supported conclusion.
+
+Diagnostic reports distinguish between:
+- Visible observations from machine images
+- Information provided by the technician
+- Retrieved technical references
+- Evidence-supported possible explanations
+- Information gaps and recommended verification steps
+
+A retrieved passage is supporting information, not proof of a diagnosis or a cause-and-effect relationship. Always verify the original source passage and its surrounding context before using it as diagnostic evidence.
+
+## Limitations
+
+The current MVP has the following limitations:
+
+- Scanned PDF pages without extractable text are not processed through OCR.
+- Image analysis is limited to visible information and cannot independently establish internal mechanical conditions or machine performance.
+- Diagnostic recommendations depend on the quality, coverage, and relevance of the available technical references.
+- The application's active retrieval workflow uses a NumPy-based embedding index; ChromaDB is maintained separately for independent vector retrieval testing.
+- AI-generated findings require technician review and verification before being treated as confirmed mechanical faults.
+
+## Project Data Organization
+
+The knowledge-base pipeline uses the following data organization:
+
+```text
+data/
+|-- raw/
+|   `-- Technical PDF manuals
+|
+`-- processed/
+    |-- extracted_text/
+    |-- chunks/
+    |-- embeddings/
+    |   |-- embeddings.npy
+    |   |-- records.json
+    |   `-- index_info.json
+    |
+    `-- chroma/
+
+Original source manuals should be retained under `data/raw/`. Processed files can be regenerated by executing the corresponding pipeline stages.
+
+---
+
+**Project:** Evidence-Driven Multimodal Diagnostic Agent
+
+**Domain:** Ring-Spinning Machinery
+
+**System Type:** Multimodal AI-Assisted Diagnostic MVP

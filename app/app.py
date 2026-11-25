@@ -445,7 +445,7 @@ def retrieve_diagnostic_evidence(result):
             )
 
         item["chunk_id"] = require_string(
-            str(item["chunk_id"]),
+            item["chunk_id"],
             "Retrieved evidence chunk ID",
         )
 

@@ -1,5 +1,4 @@
 import unittest
-
 from src.rerank_chunks import (
     normalize_text,
     technical_relevance_score,
@@ -130,6 +129,57 @@ class TestRerankChunks(unittest.TestCase):
         rerank_chunks("yarn breaks", [original])
 
         self.assertNotIn("technical_relevance_score", original)
+
+    def test_spindle_bearing_relationship_gets_bonus(self):
+        query = "What causes spindle vibration?"
+
+        relevant_text = (
+            "The spindle bearing should be in good condition "
+            "to avoid spindle vibration."
+        )
+
+        ordinary_text = (
+            "Spindle vibration may affect machine performance."
+        )
+
+        relevant_score = technical_relevance_score(
+            query,
+            relevant_text,
+        )
+        ordinary_score = technical_relevance_score(
+            query,
+            ordinary_text,
+        )
+
+        self.assertGreater(relevant_score, ordinary_score)
+
+    def test_non_list_results_are_rejected(self):
+        with self.assertRaises(ValueError):
+            rerank_chunks("yarn breaks", "invalid results")
+
+    def test_non_string_chunk_text_is_rejected(self):
+        results = [
+            {
+                "chunk_id": "invalid_chunk",
+                "similarity": 0.5,
+                "text": None,
+            }
+        ]
+
+        with self.assertRaises(ValueError):
+            rerank_chunks("yarn breaks", results)
+
+    def test_non_numeric_similarity_is_rejected(self):
+        results = [
+            {
+                "chunk_id": "invalid_chunk",
+                "similarity": "high",
+                "text": "Causes of yarn breaks.",
+            }
+        ]
+
+        with self.assertRaises(ValueError):
+            rerank_chunks("yarn breaks", results)
 
 
 if __name__ == "__main__":
